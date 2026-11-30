@@ -24,8 +24,7 @@ rustc-ice-*.txt
 #.idea/
 
 # Local design and spec-driven development workspace.
-/concepts/*
-!/concepts/ROADMAP.md
+/concepts/
 /specs/
 /.specify/
 /.claude/

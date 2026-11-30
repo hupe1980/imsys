@@ -45,4 +45,4 @@ Run the focused tests for what you changed, then `just lint` and `just test`. Do
 
 - Comment the reason the code cannot state itself: a constraint, a regulation or a workaround.
 - Docs state the current truth. No history, no backlog.
-- `concepts/` (except `ROADMAP.md`) and `specs/` are local and gitignored, so tracked files never link into them.
+- `concepts/` and `specs/` are local and gitignored, so tracked files never link into them.

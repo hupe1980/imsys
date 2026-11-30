@@ -55,6 +55,6 @@ The script provisions credentials, starts PostgreSQL and the three processes, an
 
 The GWA desk `gwad` serves a [REST API](site/content/guide/api.md) with a published OpenAPI document, idempotent read submission and operations probes.
 
-[Developer guide](https://hupe1980.github.io/imsys/guide/) · [Build and preview the site](https://hupe1980.github.io/imsys/guide/development/#build-the-documentation) · [Roadmap](concepts/ROADMAP.md) · [Changelog](CHANGELOG.md)
+[Developer guide](https://hupe1980.github.io/imsys/guide/) · [Build and preview the site](https://hupe1980.github.io/imsys/guide/development/#build-the-documentation) · [Changelog](CHANGELOG.md)
 
 Licensed under MIT OR Apache-2.0.
