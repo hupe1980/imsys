@@ -1,0 +1,21 @@
+[package]
+name = "mme-sim"
+description = "Loopback electricity meter simulator over DLMS/COSEM or SML"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sim-console.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+mme.workspace = true
+smgw-lmn = { workspace = true, features = ["loopback-meter"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+smgw-lmn = { workspace = true, features = ["loopback-client"] }

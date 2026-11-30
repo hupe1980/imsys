@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en" data-role="ROLE_ID">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#102e32" />
+    <title>imsys · Console</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <aside>
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>imsys
+      </div>
+      <div class="workspace">
+        <span class="eyebrow">WORKSPACE</span><strong id="workspace"></strong>
+      </div>
+      <nav id="nav" aria-label="Workspace navigation"></nav>
+      <div class="rail-foot"><span class="light"></span> Loopback connection</div>
+    </aside>
+    <div class="surface">
+      <header>
+        <span id="crumb"></span>
+        <div class="updated">
+          <time id="updated"></time
+          ><button id="refresh" class="quiet" type="button">
+            ↻ &nbsp;Refresh
+          </button>
+        </div>
+      </header>
+      <main id="main" tabindex="-1">
+        <div role="alert" id="alert" hidden></div>
+        <div id="view" aria-busy="true">Connecting…</div>
+      </main>
+    </div>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <noscript>Enable JavaScript to use the service console.</noscript>
+  </body>
+</html>

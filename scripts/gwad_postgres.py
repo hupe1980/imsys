@@ -1,0 +1,32 @@
+"""Run a command with a disposable, loopback-only PostgreSQL database for gwad."""
+
+import os
+from contextlib import contextmanager
+import secrets
+import subprocess
+import time
+
+
+@contextmanager
+def disposable_database():
+    password = secrets.token_hex(24)
+    env = {**os.environ, "POSTGRES_PASSWORD": password}
+    container = subprocess.check_output([
+        "docker", "run", "--rm", "-d", "-p", "127.0.0.1::5432",
+        "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB=gwad", "postgres:18-alpine",
+    ], text=True, env=env).strip()
+    try:
+        port = subprocess.check_output(["docker", "port", container, "5432/tcp"],
+                                       text=True).strip().split(":")[-1]
+        for _ in range(100):
+            ready = subprocess.run(["docker", "exec", container, "pg_isready", "-q",
+                                    "-h", "127.0.0.1", "-d", "gwad"], check=False)
+            if ready.returncode == 0:
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("disposable PostgreSQL did not become ready")
+        url = f"postgres://postgres:{password}@127.0.0.1:{port}/gwad?sslmode=disable"
+        yield url
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, check=True)

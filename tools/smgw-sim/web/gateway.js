@@ -1,0 +1,73 @@
+import {
+  $,
+  api,
+  energy,
+  esc,
+  facts,
+  notice,
+  perform,
+  refresh,
+  table,
+  title,
+  utc,
+} from "./app.js";
+
+export const workspace = "Gateway simulator";
+export const nav = [
+  ["overview", "⌘", "Gateway status"],
+  ["events", "≣", "Event journal"],
+];
+
+export async function render(page) {
+  const g = await api("gateway"),
+    c = g.config;
+  if (page === "events")
+    return {
+      html:
+        title(
+          "SMGW / Diagnostics",
+          "Event journal",
+          "Latest 32 events · refreshes every five seconds while visible.",
+        ) +
+        `<section class="panel">${table(
+          ["System time (UTC)", "Event"],
+          g.events.map((e) => [utc(e.utc), esc(e.message)]),
+          "Waiting for the first event",
+        )}</section>`,
+    };
+  if (page !== "overview") throw Error("Unknown gateway view");
+  return {
+    html:
+      title(
+        "SMGW / Simulator",
+        "Gateway status",
+        "Commissioned recipient " + c.recipient,
+      ) +
+      `<section class="instrument"><div class="label">Wake-up reception</div><div class="metric">${g.paused ? "Paused" : "Listening"}</div>
+    <div class="flow"><div class="node"><strong>GWA callback</strong><small>${esc(c.callback)}</small></div><span class="flow-arrow">↔</span><div class="node"><strong>Gateway wake-up</strong><small>${esc(c.udp)}</small></div><span class="flow-arrow">↔</span><div class="node"><strong>LMN meter · ${esc(c.protocol)}</strong><small>${esc(c.meter)}</small></div></div></section>
+    <div class="grid"><section class="panel"><div class="panel-head"><h2>Reception control</h2></div><p class="control-note">${g.paused ? "Incoming wake-ups are being discarded." : "Pausing drops incoming wake-ups. An active read can finish."}</p><button id="reception">${g.paused ? "Resume" : "Pause"} reception</button></section>
+    <section class="panel"><div class="panel-head"><h2>Last activity</h2><a href="#events">Event journal →</a></div>${facts(
+      [
+        ["Phase", esc(g.phase)],
+        ["Last event", esc(g.events[0]?.message)],
+        ["System time", utc(g.events[0].utc)],
+      ],
+    )}</section></div>
+    <section class="panel"><div class="panel-head"><h2>Last meter response</h2>${g.window !== null ? `<time>${utc(g.window)}</time>` : ""}</div>${table(
+      ["Reference time (UTC)", "Import (Wh)"],
+      g.records.map((r) => [utc(r.utc), esc(energy(r.coefficient, r.scale))]),
+      g.window === null
+        ? "Dispatch a read from the GWA to see its meter response."
+        : "The meter returned no records for this window.",
+    )}</section>`,
+    bind() {
+      const button = $("#reception");
+      button.onclick = () =>
+        perform(button, async () => {
+          await api("gateway/reception", { paused: !g.paused });
+          await refresh();
+          notice(g.paused ? "Reception resumed" : "Reception paused");
+        });
+    },
+  };
+}

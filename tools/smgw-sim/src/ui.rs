@@ -1,0 +1,96 @@
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use smgw::taf15::Record;
+use smgw_lmn::simulator::Protocol;
+use std::{
+    collections::VecDeque,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub struct Monitor {
+    paused: bool,
+    phase: &'static str,
+    records: Vec<Value>,
+    window: Option<i64>,
+    events: VecDeque<Value>,
+    config: Value,
+}
+pub type Shared = Arc<Mutex<Monitor>>;
+
+impl Monitor {
+    pub fn new(
+        recipient: [u8; 9],
+        udp: SocketAddr,
+        callback: SocketAddr,
+        meter: SocketAddr,
+        protocol: Protocol,
+    ) -> Shared {
+        let recipient = recipient
+            .iter()
+            .map(|n| format!("{n:02x}"))
+            .collect::<String>();
+        let mut monitor = Self {
+            paused: false,
+            phase: "Waiting for wake-up",
+            records: vec![],
+            window: None,
+            events: VecDeque::new(),
+            config: json!({"recipient":recipient,"udp":udp,"callback":callback,"meter":meter,"protocol":protocol.name()}),
+        };
+        monitor.event("Gateway listening");
+        Arc::new(Mutex::new(monitor))
+    }
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+    pub fn phase(&mut self, value: &'static str) {
+        self.phase = value;
+        self.event(value);
+    }
+    pub fn event(&mut self, message: &str) {
+        if self.events.len() == 32 {
+            self.events.pop_back();
+        }
+        self.events.push_front(json!({"utc":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),"message":message}));
+    }
+    pub fn capture(&mut self, first: i64, rows: &[Record]) {
+        self.window = Some(first);
+        self.records=rows.iter().map(|r|json!({"utc":r.reference_utc,"coefficient":r.coefficient.to_string(),"scale":r.scale})).collect();
+    }
+}
+pub fn routes(state: Shared) -> Router {
+    Router::new()
+        .route("/gateway", get(snapshot))
+        .route("/gateway/reception", post(reception))
+        .with_state(state)
+}
+async fn snapshot(State(state): State<Shared>) -> Json<Value> {
+    let m = state.lock().unwrap();
+    Json(
+        json!({"config":m.config,"paused":m.paused,"phase":m.phase,"events":m.events,"records":m.records,"window":m.window}),
+    )
+}
+
+#[derive(Deserialize)]
+struct Reception {
+    paused: bool,
+}
+async fn reception(State(state): State<Shared>, Json(input): Json<Reception>) -> Json<Value> {
+    let mut m = state.lock().unwrap();
+    if m.paused != input.paused {
+        m.paused = input.paused;
+        m.event(if input.paused {
+            "Wake-up reception paused"
+        } else {
+            "Wake-up reception resumed"
+        });
+    }
+    Json(json!({"paused":m.paused}))
+}
