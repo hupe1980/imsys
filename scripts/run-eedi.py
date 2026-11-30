@@ -107,7 +107,10 @@ log_dest stderr
         while True:
             status = log.read_text(errors="replace")
             if broker.poll() is not None:
-                raise RuntimeError(f"Mosquitto failed to start:\n{status.strip()}")
+                hint = ("\nOn Ubuntu, AppArmor confines mosquitto to /etc/mosquitto: "
+                        "sudo apparmor_parser -R /etc/apparmor.d/mosquitto"
+                        if "Unable to open config file" in status else "")
+                raise RuntimeError(f"Mosquitto failed to start:\n{status.strip()}{hint}")
             if any("mosquitto version " in line and line.endswith(" running")
                    for line in status.splitlines()):
                 break

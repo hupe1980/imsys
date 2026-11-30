@@ -135,6 +135,13 @@ jobs:
           meson compile -C target/token-tools/build pkcs11
           SMGW_PKCS11_PROVIDER="$PWD/target/token-tools/build/src/pkcs11.so" python3 scripts/check-token.py
       - name: Install the disposable MQTT broker and clients
-        run: sudo apt-get update && sudo apt-get install -y mosquitto mosquitto-clients
+        run: |
+          sudo apt-get update && sudo apt-get install -y mosquitto mosquitto-clients
+          sudo systemctl disable --now mosquitto
+          # Ubuntu's AppArmor profile lets mosquitto read only /etc/mosquitto; the
+          # disposable lab broker reads its private config from a temporary directory.
+          if sudo grep -q "^mosquitto " /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+            sudo apparmor_parser -R /etc/apparmor.d/mosquitto
+          fi
       - name: Verify and exercise all release archives together
         run: python3 scripts/check-packages.py
