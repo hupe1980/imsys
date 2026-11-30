@@ -44,7 +44,27 @@ fn generated_roles_verify_only_in_their_own_domain_and_window() -> xtask::Result
     let out = tmp.path().join("target/test-pki");
     assert!(cli().current_dir(tmp.path()).output()?.status.success());
     let manifest = fs::read_to_string(out.join("manifest.tsv"))?;
-    assert_eq!(manifest.lines().count(), 5);
+    assert_eq!(manifest.lines().count(), 7);
+    let wakeup = PKey::private_key_from_pem(&fs::read(out.join("management/gwa/wakeup.key.pem"))?)?;
+    let trusted =
+        PKey::public_key_from_pem(&fs::read(out.join("management/smgw/wakeup.pub.pem"))?)?;
+    assert!(wakeup.public_eq(&trusted));
+    assert!(!out.join("management/smgw/wakeup.key.pem").exists());
+    assert!(!out.join("management/gwa/wakeup.pub.pem").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [
+            "management/smgw",
+            "management/gwa",
+            "management/gwa/wakeup.key.pem",
+        ] {
+            assert_eq!(
+                fs::metadata(out.join(path))?.permissions().mode() & 0o077,
+                0
+            );
+        }
+    }
     let mut fingerprints = std::collections::HashSet::new();
     for row in manifest.lines().skip(1) {
         let fields: Vec<_> = row.split('\t').collect();
@@ -53,11 +73,22 @@ fn generated_roles_verify_only_in_their_own_domain_and_window() -> xtask::Result
         };
         let epoch = epoch.parse()?;
         let dir = out.join(leg);
-        let keyfile = dir.join(format!("{role}.key.pem"));
+        let (keyfile, chainfile) = if leg == "management" {
+            (
+                dir.join(role).join("tls.key.pem"),
+                dir.join(role).join("tls.chain.pem"),
+            )
+        } else {
+            (
+                dir.join(format!("{role}.key.pem")),
+                dir.join(format!("{role}.chain.pem")),
+            )
+        };
         let key = PKey::private_key_from_pem(&fs::read(&keyfile)?)?;
-        let certs = X509::stack_from_pem(&fs::read(dir.join(format!("{role}.chain.pem")))?)?;
+        let certs = X509::stack_from_pem(&fs::read(chainfile)?)?;
         assert_eq!(certs.len(), 2);
         assert!(certs[0].public_key()?.public_eq(&key));
+        assert!(!wakeup.public_eq(&key));
         assert_eq!(
             key.ec_key()?.group().curve_name(),
             Some(Nid::BRAINPOOL_P256R1)
@@ -109,5 +140,45 @@ fn concurrent_generation_publishes_one_complete_set() -> xtask::Result<()> {
     assert!(!cli().arg(&out).output()?.status.success());
     assert_eq!(original, fs::read(key)?);
     assert_eq!(fs::read_dir(tmp.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn han_gateway_rejects_wrong_curve_and_failed_csr_proof_before_issuance() -> xtask::Result<()> {
+    use openssl::ec::{EcGroup, EcKey};
+    use openssl::hash::MessageDigest;
+    use openssl::x509::{X509NameBuilder, X509Req};
+
+    let tmp = tempdir()?;
+    let out = tmp.path().join("fixtures");
+    let request = tmp.path().join("han.csr");
+    let mut name = X509NameBuilder::new()?;
+    name.append_entry_by_nid(Nid::COMMONNAME, "smgw.test")?;
+    let name = name.build();
+    for (curve, wrong_signer) in [
+        (Nid::X9_62_PRIME256V1, false),
+        (Nid::BRAINPOOL_P256R1, true),
+    ] {
+        let group = EcGroup::from_curve_name(curve)?;
+        let key = PKey::from_ec_key(EcKey::generate(&group)?)?;
+        let signer = if wrong_signer {
+            PKey::from_ec_key(EcKey::generate(&group)?)?
+        } else {
+            key.clone()
+        };
+        let mut csr = X509Req::builder()?;
+        csr.set_subject_name(&name)?;
+        csr.set_pubkey(&key)?;
+        csr.sign(&signer, MessageDigest::sha256())?;
+        fs::write(&request, csr.build().to_pem()?)?;
+        let result = cli()
+            .arg(&out)
+            .arg("--han-gateway-csr")
+            .arg(&request)
+            .output()?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr)?.contains("expected a signed Brainpool"));
+        assert!(!out.exists());
+    }
     Ok(())
 }

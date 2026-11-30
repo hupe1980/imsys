@@ -23,9 +23,7 @@ use iec61850_kit::{
     proto::{data::Value, mms::control::ControlRequest},
     server::{ControlEvent, Stage},
 };
-use smgw_cls::bridge::{
-    BridgeError, LpcBridge, LppBridge, ProductionWrite, measurement::MeasurementSource,
-};
+use smgw_cls::bridge::{BridgeError, PowerLimitBridge, measurement::MeasurementSource};
 
 const POWER: &str = "CLSLD0/DWMX1$CO$WMaxSetPct";
 const RELEASE: &str = "CLSLD0/GGIO1$CO$Release";
@@ -50,6 +48,7 @@ struct Peers {
     controller: Engine,
     system: ControllableSystemActor,
     appliance: Engine,
+    writes: Vec<(bool, f64)>,
 }
 
 impl Peers {
@@ -117,6 +116,7 @@ impl Peers {
             controller,
             guard,
             appliance,
+            writes: Vec::new(),
             system,
         }
     }
@@ -133,15 +133,15 @@ impl Peers {
             self.appliance.read(&guard, &appliance, f, Duration::ZERO);
         }
         self.settle(Duration::ZERO);
-        assert!(self.guard.is_ready(self.appliance.device().address()));
+        // Commissioning can synchronize an initial inactive limit. Track subsequent commands.
+        self.writes.clear();
     }
 
-    fn read_load_control(&mut self, function: Function) {
+    fn read_load_control(&mut self, function: Function, now: Duration) {
         let client = self.controller.device().address_of(&[1], 1);
         let target = self.appliance.device().address_of(&[1], 1);
-        self.controller
-            .read(&target, &client, function, Duration::ZERO);
-        self.settle(Duration::ZERO);
+        self.controller.read(&target, &client, function, now);
+        self.settle(now);
     }
 
     fn settle(&mut self, now: Duration) {
@@ -156,6 +156,18 @@ impl Peers {
                 progress = true;
             }
             while let Some(event) = self.appliance.poll_event() {
+                if let SpineEvent::WriteRequested(request) = &event
+                    && let CmdData::LoadControlLimitListData(list) = &request.data
+                {
+                    let [entry] = list.load_control_limit_data.as_deref().unwrap() else {
+                        panic!("expected one commissioned power limit");
+                    };
+                    assert_eq!(entry.limit_id, Some(limitation::LIMIT_ID));
+                    self.writes.push((
+                        entry.is_limit_active.unwrap(),
+                        entry.value.unwrap().to_f64().unwrap(),
+                    ));
+                }
                 self.system.handle_event(&mut self.appliance, &event, now);
                 progress = true;
             }
@@ -180,64 +192,75 @@ impl Peers {
 }
 
 #[test]
-fn percentage_and_release_reach_the_commissioned_lpc_peer() {
-    let mut peers = Peers::new(Direction::Consumption);
-    let device = peers.appliance.device().address().clone();
-    let bridge = LpcBridge::new(
-        POWER,
-        RELEASE,
-        device.clone(),
-        NonZeroU32::new(5000).unwrap(),
-    )
-    .unwrap();
-    let apply = event(POWER, Value::Float32(40.0), 12);
-    let expiry = Duration::from_secs(900);
-    assert_eq!(
-        bridge.schedule(&mut peers.guard, &apply, expiry, SECOND),
-        Err(BridgeError::PeerUnavailable)
-    );
-    assert_eq!(peers.guard.deferred_requirements().count(), 0);
-    peers.commission();
-    let wrong_device = LpcBridge::new(
-        POWER,
-        RELEASE,
-        "uncommissioned-device".into(),
-        NonZeroU32::new(5000).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        wrong_device.schedule(&mut peers.guard, &apply, expiry, SECOND),
-        Err(BridgeError::PeerUnavailable)
-    );
-    assert_eq!(peers.guard.deferred_requirements().count(), 0);
-
-    let receipt = bridge
-        .schedule(&mut peers.guard, &apply, expiry, SECOND)
+fn both_guards_deliver_signed_limits_confirm_readback_and_distinguish_zero_from_release() {
+    let expiry = Duration::from_secs(4_000);
+    for (direction, sign) in [(Direction::Consumption, 1.0), (Direction::Production, -1.0)] {
+        let mut peers = Peers::new(direction);
+        let device = peers.appliance.device().address().clone();
+        let bridge = PowerLimitBridge::new(
+            direction,
+            POWER,
+            RELEASE,
+            device.clone(),
+            NonZeroU32::new(10_000).unwrap(),
+        )
         .unwrap();
-    assert_eq!((receipt.control_number, receipt.watts), (12, Some(2000.0)));
-    peers.tick(SECOND);
-    assert_eq!(peers.guard.applied_limit(&device).unwrap().watts(), 2000.0);
-
-    let release = event(RELEASE, Value::Boolean(true), 13);
-    assert_eq!(
-        bridge
-            .schedule(&mut peers.guard, &release, expiry, SECOND * 2)
-            .unwrap()
-            .watts,
-        None
-    );
-    // The guard enforces its minimum interval between changes. Both actors
-    // continue heartbeats during the interval, on a virtual clock.
-    for second in 2..=limitation::MIN_WRITE_INTERVAL.as_secs() + 2 {
-        peers.tick(Duration::from_secs(second));
+        let apply = operate::production_operate(40.0, 21);
+        assert_eq!(
+            bridge.schedule(&mut peers.guard, &apply, expiry, SECOND),
+            Err(BridgeError::PeerUnavailable)
+        );
+        assert_eq!(peers.guard.deferred_requirements().count(), 0);
+        peers.commission();
+        let mut now = SECOND;
+        for (command, expected) in [
+            (apply, Some(4_000.0)),
+            (operate::production_operate(0.0, 22), Some(0.0)),
+            (event(RELEASE, Value::Boolean(true), 23), None),
+        ] {
+            let receipt = bridge
+                .schedule(&mut peers.guard, &command, expiry, now)
+                .unwrap();
+            assert_eq!(
+                (receipt.control_number, receipt.watts),
+                (command.request.ctl_num, expected)
+            );
+            peers.tick(now);
+            assert_eq!(
+                peers.writes,
+                [(expected.is_some(), sign * expected.unwrap_or(0.0))]
+            );
+            let applied = peers.guard.applied_limit(&device).unwrap();
+            assert_eq!(
+                (applied.is_active, applied.watts()),
+                (expected.is_some(), expected.unwrap_or(0.0))
+            );
+            peers.writes.clear();
+            peers.read_load_control(Function::LoadControlLimitListData, now);
+            // Keep the peer's heartbeats fresh beyond the guard's next permitted write.
+            for _ in 0..=limitation::MIN_WRITE_INTERVAL.as_secs() {
+                now += SECOND;
+                peers.tick(now);
+            }
+            assert!(
+                peers.writes.is_empty(),
+                "matching readback must settle the guard"
+            );
+        }
+        if direction == Direction::Production {
+            assert_eq!(
+                telemetry::read_monitoring_watts(&device, MeasurementSource::Mgcp, -2700.0),
+                -2700.0
+            );
+        }
     }
-    assert!(!peers.guard.applied_limit(&device).unwrap().is_active);
 }
 
 #[test]
 fn rejected_controls_leave_no_deferred_requirements() {
     let mut peers = Peers::new(Direction::Consumption);
-    let bridge = LpcBridge::new(
+    let bridge = PowerLimitBridge::new(
+        Direction::Consumption,
         POWER,
         RELEASE,
         peers.appliance.device().address().clone(),
@@ -286,121 +309,31 @@ fn rejected_controls_leave_no_deferred_requirements() {
     assert_eq!(peers.guard.deferred_requirements().count(), 0);
 }
 
-/// Deliver the real SPINE write to a peer application that checks its signed
-/// wire value before accepting it, then match the remote result to the request.
-fn acknowledge_production_write(
-    peers: &mut Peers,
-    write: ProductionWrite,
-    expected: Option<f64>,
-    now: Duration,
-) {
-    let datagram = peers.controller.poll_transmit().expect("queued LPP write");
-    peers.appliance.handle_datagram(&datagram, now);
-    let Some(SpineEvent::WriteRequested(request)) = peers.appliance.poll_event() else {
-        panic!("LPP application should receive a deferred SPINE write");
-    };
-    assert_eq!(request.request, write.message_counter);
-    let CmdData::LoadControlLimitListData(payload) = &request.data else {
-        panic!("expected a typed load control limit");
-    };
-    let entries = payload.load_control_limit_data.as_deref().unwrap();
-    let [entry] = entries else {
-        panic!("expected exactly one limit");
-    };
-    assert_eq!(entry.limit_id, Some(limitation::LIMIT_ID));
-    assert_eq!(entry.is_limit_active, Some(expected.is_some()));
-    assert_eq!(
-        entry.value.and_then(|n| n.to_f64()),
-        Some(expected.unwrap_or(0.0))
-    );
-    peers.appliance.accept_write(request.token, now).unwrap();
-    while let Some(data) = peers.appliance.poll_transmit() {
-        peers.controller.handle_datagram(&data, now);
-    }
-    assert!(std::iter::from_fn(|| peers.controller.poll_event()).any(|event| matches!(
-        event,
-        SpineEvent::ResultReceived { request, error } if request == write.message_counter && error.is_success()
-    )));
-}
-
 #[test]
-fn production_operate_reaches_inverter_and_independent_measurement_is_read_over_mms() {
-    let mut peers = Peers::new(Direction::Production);
-    let device = peers.appliance.device().address().clone();
-    let client = peers.controller.device().address_of(&[1], 1);
-    let rating = NonZeroU32::new(10_000).unwrap();
-    let bridge = LppBridge::new(POWER, RELEASE, device.clone(), rating).unwrap();
-    let apply = operate::production_operate(40.0, 21);
-    let expiry = Duration::from_secs(900);
-    assert_eq!(
-        bridge.write(&mut peers.controller, &client, &apply, expiry, SECOND),
-        Err(BridgeError::PeerUnavailable)
-    );
-    assert!(peers.controller.poll_transmit().is_none());
-    peers.commission();
-    peers.read_load_control(Function::LoadControlLimitListData);
-    let consumption = LpcBridge::new(POWER, RELEASE, device.clone(), rating).unwrap();
-    assert_eq!(
-        consumption.schedule(&mut peers.guard, &apply, expiry, SECOND),
-        Err(BridgeError::PeerUnavailable)
-    );
-    assert_eq!(peers.guard.deferred_requirements().count(), 0);
-    let wrong_client = peers.controller.device().address_of(&[1], 2);
-    assert_eq!(
-        bridge.write(&mut peers.controller, &wrong_client, &apply, expiry, SECOND),
-        Err(BridgeError::PeerUnavailable)
-    );
-    assert!(peers.controller.poll_transmit().is_none());
-
-    let receipt = bridge
-        .write(&mut peers.controller, &client, &apply, expiry, SECOND)
-        .unwrap();
-    assert_eq!((receipt.control_number, receipt.watts), (21, Some(-4000.0)));
-    acknowledge_production_write(&mut peers, receipt, Some(-4000.0), SECOND);
-
-    // The metering peer reports its own signed sample independently of the cap.
-    assert_eq!(
-        telemetry::read_monitoring_watts(&device, MeasurementSource::Mgcp, -2700.0),
-        -2700.0
-    );
-
-    let zero = operate::production_operate(0.0, 22);
-    let release = event(RELEASE, Value::Boolean(true), 23);
-    let mut now = SECOND;
-    for (command, expected) in [(zero, Some(0.0)), (release, None)] {
-        for _ in 0..limitation::MIN_WRITE_INTERVAL.as_secs() {
-            now += SECOND;
-            peers.tick(now);
-        }
-        let receipt = bridge
-            .write(&mut peers.controller, &client, &command, expiry, now)
-            .unwrap();
-        assert_eq!(
-            (receipt.control_number, receipt.watts),
-            (command.request.ctl_num, expected)
-        );
-        acknowledge_production_write(&mut peers, receipt, expected, now);
-    }
-}
-
-#[test]
-fn production_mapping_rejects_a_commissioned_consumption_peer() {
+fn commissioned_guard_must_match_both_device_and_direction() {
     let mut peers = Peers::new(Direction::Consumption);
     peers.commission();
     let device = peers.appliance.device().address().clone();
-    let client = peers.controller.device().address_of(&[1], 1);
-    let bridge = LppBridge::new(POWER, RELEASE, device, NonZeroU32::new(10_000).unwrap()).unwrap();
-    assert_eq!(
-        bridge.write(
-            &mut peers.controller,
-            &client,
-            &event(POWER, Value::Float32(40.0), 24),
-            SECOND,
-            Duration::ZERO
-        ),
-        Err(BridgeError::PeerUnavailable)
-    );
-    assert!(peers.controller.poll_transmit().is_none());
+    let command = event(POWER, Value::Float32(40.0), 24);
+    for (direction, target) in [
+        (Direction::Consumption, "another-device".into()),
+        (Direction::Production, device),
+    ] {
+        let bridge = PowerLimitBridge::new(
+            direction,
+            POWER,
+            RELEASE,
+            target,
+            NonZeroU32::new(10_000).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bridge.schedule(&mut peers.guard, &command, SECOND, Duration::ZERO),
+            Err(BridgeError::PeerUnavailable)
+        );
+    }
+    assert_eq!(peers.guard.deferred_requirements().count(), 0);
+    assert!(peers.writes.is_empty());
 }
 
 #[test]
@@ -408,26 +341,27 @@ fn production_mapping_requires_one_changeable_limit_measured_in_watts() {
     let mut peers = Peers::new(Direction::Production);
     peers.commission();
     let device = peers.appliance.device().address().clone();
-    let client = peers.controller.device().address_of(&[1], 1);
+    assert!(peers.guard.is_ready(&device));
     let target = peers.appliance.device().address_of(&[1], 1);
-    let bridge = LppBridge::new(POWER, RELEASE, device, NonZeroU32::new(10_000).unwrap()).unwrap();
+    let bridge = PowerLimitBridge::new(
+        Direction::Production,
+        POWER,
+        RELEASE,
+        device,
+        NonZeroU32::new(10_000).unwrap(),
+    )
+    .unwrap();
     let command = event(POWER, Value::Float32(40.0), 3);
     let reject = |peers: &mut Peers| {
         assert_eq!(
-            bridge.write(
-                &mut peers.controller,
-                &client,
-                &command,
-                SECOND,
-                Duration::ZERO
-            ),
+            bridge.schedule(&mut peers.guard, &command, SECOND, Duration::ZERO),
             Err(BridgeError::PeerUnavailable)
         );
         assert!(peers.controller.poll_transmit().is_none());
     };
 
     let CmdData::LoadControlLimitListData(mut current) =
-        limitation::limit_data(peers.system.system())
+        limitation::limit_data(peers.system.system(), Direction::Production, Duration::ZERO)
     else {
         unreachable!()
     };
@@ -440,12 +374,13 @@ fn production_mapping_requires_one_changeable_limit_measured_in_watts() {
             .unwrap()
             .set_data(CmdData::LoadControlLimitListData(current.clone()))
             .unwrap();
-        peers.read_load_control(Function::LoadControlLimitListData);
+        peers.read_load_control(Function::LoadControlLimitListData, Duration::ZERO);
         reject(&mut peers);
     }
     peers.system.publish(&mut peers.appliance, Duration::ZERO);
-    peers.read_load_control(Function::LoadControlLimitListData);
+    peers.read_load_control(Function::LoadControlLimitListData, Duration::ZERO);
 
+    assert!(peers.guard.is_ready(peers.appliance.device().address()));
     let CmdData::LoadControlLimitDescriptionListData(description) =
         limitation::limit_description(Direction::Production)
     else {
@@ -471,7 +406,10 @@ fn production_mapping_requires_one_changeable_limit_measured_in_watts() {
             .unwrap()
             .set_data(CmdData::LoadControlLimitDescriptionListData(list))
             .unwrap();
-        peers.read_load_control(Function::LoadControlLimitDescriptionListData);
+        peers.read_load_control(
+            Function::LoadControlLimitDescriptionListData,
+            Duration::ZERO,
+        );
         reject(&mut peers);
     }
 }
@@ -484,12 +422,17 @@ fn device_mapping_refuses_ambiguous_production_entities() {
         .add_use_case([2], 1, &lpp::CONTROLLABLE_SYSTEM);
     peers.commission();
     let device = peers.appliance.device().address().clone();
-    let client = peers.controller.device().address_of(&[1], 1);
-    let bridge = LppBridge::new(POWER, RELEASE, device, NonZeroU32::new(10_000).unwrap()).unwrap();
+    let bridge = PowerLimitBridge::new(
+        Direction::Production,
+        POWER,
+        RELEASE,
+        device,
+        NonZeroU32::new(10_000).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        bridge.write(
-            &mut peers.controller,
-            &client,
+        bridge.schedule(
+            &mut peers.guard,
             &operate::production_operate(40.0, 25),
             SECOND,
             Duration::ZERO

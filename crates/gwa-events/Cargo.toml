@@ -1,0 +1,17 @@
+[package]
+name = "gwa-events"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+# Older than the platform toolchain on purpose: a receiver building against the
+# catalogue should not have to follow imsys' compiler.
+rust-version = "1.85"
+license.workspace = true
+description = "CloudEvents catalogue of the imsys GWA desk: type names, closed schema URIs and data classification"
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["smgw", "gwa", "cloudevents", "gdpr", "no-std"]
+categories = ["no-std", "data-structures"]
+
+[dependencies]

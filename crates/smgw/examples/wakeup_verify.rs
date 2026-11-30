@@ -11,8 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use openssl::pkey::PKey;
 use smgw::wakeup::verify::WakeUpVerifier;
+use smgw_sec::openssl::BrainpoolP256PublicKey;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -69,8 +69,12 @@ fn recipient(text: &OsStr) -> Result<[u8; 9]> {
     Ok(id)
 }
 
-fn verifier(key: &[u8], id: [u8; 9], database: Option<&Path>) -> Result<WakeUpVerifier> {
-    let key = PKey::public_key_from_pem(key)?;
+fn verifier(
+    key: &[u8],
+    id: [u8; 9],
+    database: Option<&Path>,
+) -> Result<WakeUpVerifier<BrainpoolP256PublicKey>> {
+    let key = BrainpoolP256PublicKey::from_pem(key)?;
     let verifier = WakeUpVerifier::new(id, key, MAX_BATCH)?;
     if let Some(path) = database {
         #[cfg(feature = "wakeup-store")]

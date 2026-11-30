@@ -1,0 +1,20 @@
+{
+  "case": "bsi-wan-device-info-2.0.0",
+  "operation": "FA.ReadDeviceInfo",
+  "technical_profile": "BSI TR-03109-1 v2.0 (2024-12-13)",
+  "technical_profile_sha256": "8e5595205a6ead0bbfecc440a7c8c7e28d03295e7abcbb9f3f8e55d09a1e6fac",
+  "webservice_profile": "BSI TR-03109-1 Anlage II v2.0 (2024-12-13)",
+  "webservice_profile_sha256": "b4630af1193605a3d843636209a20515294af87501f4f90ede43302b246e5d23",
+  "source_url": "https://wan-api.smgw.biz/openapi.json",
+  "edition": "2.0.0",
+  "source_bytes": 11841617,
+  "source_sha256": "80f05c7439e41effc28dc4987a0a101d95b9102e4bd26d8a4707c4bcda882951",
+  "path": "/smgw/cosem/ldevs/{smgw_id}.sm/objects/01005e3180a0",
+  "media_type": "application/vnd.de-dke-k461-ic1+xml",
+  "example": "XML-Beispiel",
+  "example_bytes": 2063,
+  "example_sha256": "abb3fcba136d66e772b1c88565e6b3c001b8e7ea5a8c257c2199687a1cf7ab20",
+  "logical_device": "emfc0a12345678.sm",
+  "manufacturer": "MFC",
+  "firmware": "1.2.3-56252"
+}

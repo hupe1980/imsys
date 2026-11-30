@@ -1,0 +1,12 @@
+[package]
+name = "smgw-core"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Allocation-free smart meter gateway metering engines and wake-up datagram parser"
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+keywords = ["smgw", "metering", "smart-meter", "no-std"]
+categories = ["embedded", "no-std"]

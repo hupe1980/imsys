@@ -17,17 +17,18 @@ include = [
 ]
 
 [features]
-default = ["std"]
-std = ["alloc"]
-alloc = []
-runtime = ["std", "dep:openssl", "dep:tokio", "dep:tokio-openssl"]
+std = []
+eedi = ["runtime", "dep:cls-eedi"]
+runtime = ["std", "dep:smgw-sec", "dep:openssl", "dep:tokio", "dep:tokio-openssl"]
 fnn-bridge = ["std", "iec61850-kit/server", "dep:eebus"]
 simulator = ["runtime", "iec61850-kit/server"]
 fsch-tariff = ["std", "iec61850-kit/client"]
 
 [dependencies]
-eebus = { version = "0.13.1", default-features = false, optional = true }
+cls-eedi = { version = "0.3", features = ["mqtt", "ring"], optional = true }
+eebus = { version = "0.16", default-features = false, optional = true }
 openssl = { workspace = true, optional = true }
+smgw-sec = { workspace = true, features = ["async-tls"], optional = true }
 tokio = { workspace = true, optional = true }
 tokio-openssl = { version = "0.6", optional = true }
 iec61850-kit = { version = "0.8", default-features = false, optional = true }
@@ -42,3 +43,7 @@ required-features = ["simulator", "fsch-tariff"]
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[example]]
+name = "eedi_control"
+required-features = ["eedi"]

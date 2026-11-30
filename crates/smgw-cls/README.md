@@ -2,9 +2,9 @@
 
 A Rust library and loopback simulator for a Controllable Local System (CLS) communicating through a smart meter gateway. Drive a connection with a caller-supplied clock or read an IEC 61850 measurement over mutual TLS.
 
-[Project site](https://hupe1980.github.io/smgw/) · [Developer guide](https://hupe1980.github.io/smgw/guide/) · [Published crate](https://crates.io/crates/smgw-cls) · [Changelog](https://github.com/hupe1980/smgw/blob/main/CHANGELOG.md)
+[Project site](https://hupe1980.github.io/imsys/) · [Developer guide](https://hupe1980.github.io/imsys/guide/) · [Published crate](https://crates.io/crates/smgw-cls) · [Changelog](https://github.com/hupe1980/imsys/blob/main/CHANGELOG.md)
 
-Add the library with `cargo add smgw-cls`.
+Use `smgw-cls` directly to select a protocol feature. Applications using the gateway facade can enable its `cls` feature to access the same session types through `smgw::cls`.
 
 ## Read a measurement on loopback
 
@@ -21,19 +21,20 @@ The first command generates seven-day test identities in `target/test-pki`. The 
 CLSLD0/MMXU1$MX$TotW$mag$f = 1250 W (MMS read over HAN and WAN mutual TLS)
 ```
 
-With the same test identities, run `cargo run -p smgw-cls --features simulator,fsch-tariff --example mms_tariff` to import three eight-hour windows from the read-only tariff provider. The example checks the provider’s clock and maps 12, 6 and 18 ct/kWh to Standard, Low and High.
+Use the same fixture for the `mms_tariff` example with `simulator,fsch-tariff`. For CLS.EEDI over MQTT 5, see the [power control walkthrough](https://hupe1980.github.io/imsys/guide/eedi/). For a token-backed gateway key, see the [TLS guide](https://hupe1980.github.io/imsys/guide/security/).
 
 ## Choose a feature
 
 | Configuration | Capability |
 | --- | --- |
-| `default-features = false` | Allocation-free `no_std` session engine, logical FNN relay controls and Module 3 tariff lookup |
+| Default | Allocation-free `no_std` session engine, logical FNN relay controls and Module 3 tariff lookup |
 | `runtime` | Tokio/OpenSSL endpoints and a bounded, single-session loopback proxy |
+| `eedi` | TLS runtime and the CLS.EEDI protocol engines and MQTT 5 sessions under `smgw_cls::eedi` |
 | `simulator` | Runtime and the read-only IEC 61850 example |
 | `fnn-bridge` | Map IEC controls to EEBUS limits or logical relays, and serve power measurements or contact feedback over MMS |
 | `fsch-tariff` | Import fixed-start FSCH schedules over blocking or async MMS, check the provider’s clock quality and map prices to tariff levels |
 
-Run `just bridge` to exercise the controls and independent feedback. The guide covers TLS setup, commissioning and tariff schedules. [Loopback simulator](https://hupe1980.github.io/smgw/guide/cls/) · [EEBUS and relay controls](https://hupe1980.github.io/smgw/guide/controls/)
+Run `just bridge` to exercise the controls and independent feedback. The guide covers TLS setup, commissioning and tariff schedules. [Loopback simulator](https://hupe1980.github.io/imsys/guide/cls/) · [EEBUS and relay controls](https://hupe1980.github.io/imsys/guide/controls/)
 
 ## Drive a session
 

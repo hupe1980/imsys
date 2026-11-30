@@ -5,23 +5,36 @@ authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Allocation-free smart meter gateway simulation for electricity metering, load profiles, measurement delivery and CLS sessions"
+description = "Smart meter gateway metering, wake-up verification and optional LMN and CLS adapters"
 repository.workspace = true
 homepage.workspace = true
 keywords = ["smgw", "cls", "smart-meter", "no-std"]
 categories = ["network-programming", "no-std"]
 
 [features]
-wakeup = []
-wakeup-verify = ["wakeup", "dep:openssl"]
+management = ["dep:smgw-sec", "smgw-sec/async-tls", "dep:openssl", "dep:tokio", "dep:httparse", "dep:roxmltree"]
+cls = ["dep:smgw-cls"]
+lmn = ["dep:smgw-lmn", "smgw-lmn/acquisition"]
+lmn-blocking = ["lmn", "smgw-lmn/blocking"]
+lmn-sml = ["lmn", "smgw-lmn/sml"]
+lmn-oms = ["lmn", "smgw-lmn/mbus"]
+wakeup-verify = ["dep:smgw-sec"]
 wakeup-store = ["wakeup-verify", "dep:redb"]
 
 [dependencies]
 openssl = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+httparse = { version = "1", optional = true }
+roxmltree = { version = "0.21", optional = true }
+smgw-core.workspace = true
+smgw-cls = { workspace = true, optional = true }
+smgw-lmn = { workspace = true, optional = true }
+smgw-sec = { workspace = true, optional = true }
 redb = { version = "5", optional = true }
-smgw-cls.workspace = true
 
 [dev-dependencies]
+openssl.workspace = true
+smgw-sec = { workspace = true, features = ["openssl"] }
 tempfile.workspace = true
 
 [[example]]

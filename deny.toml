@@ -1,0 +1,55 @@
+# Dependency policy for CI and scheduled advisory checks.
+
+[graph]
+all-features = true
+targets = [
+    { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "aarch64-unknown-linux-gnu" },
+    { triple = "aarch64-apple-darwin" },
+    { triple = "thumbv7em-none-eabihf" }, # the heap-free gateway core
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "MIT-0",
+    "CC0-1.0",
+    "0BSD",
+    # Mozilla CA root data used by the PostgreSQL TLS client.
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# One rustls provider for the whole workspace: ring (sqlx, reqwest, cls-eedi). It
+# cross-builds without CMake, and two providers would make rustls panic at the first
+# handshake unless a default is installed.
+deny = [
+    { crate = "aws-lc-rs", reason = "the workspace uses ring as its only rustls provider" },
+    { crate = "aws-lc-sys", reason = "the workspace uses ring as its only rustls provider" },
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # openidconnect only verifies RS256 ID-token signatures with public keys. The
+    # Marvin timing attack needs private-key decryption, which gwad never does.
+    { id = "RUSTSEC-2023-0071", reason = "rsa via openidconnect is used for public-key signature verification only" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono via oauth2/openidconnect; no maintained release of openidconnect drops it yet" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

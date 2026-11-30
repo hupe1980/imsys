@@ -1,0 +1,24 @@
+[package]
+name = "smgw-sec"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Cryptographic provider interfaces and OpenSSL identities for smart meter gateways"
+repository.workspace = true
+homepage.workspace = true
+keywords = ["smgw", "smart-meter", "no-std", "openssl"]
+categories = ["cryptography", "embedded", "no-std"]
+
+[features]
+async-tls = ["openssl", "dep:tokio", "dep:tokio-openssl"]
+openssl = ["dep:openssl"]
+
+[dependencies]
+tokio = { workspace = true, optional = true }
+tokio-openssl = { version = "0.6", optional = true }
+openssl = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true

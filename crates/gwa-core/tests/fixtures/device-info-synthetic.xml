@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<object xmlns="urn:k461-dke-de:smgw_info-1" xmlns:x="urn:k461-dke-de:extension-1"
+        class_id="32781" class_version="1" id="01005e3180a0.elab0100000001.sm">
+  <attributes>
+    <x:logical_name>01005e3180a0.elab0100000001.sm</x:logical_name>
+    <manufacturer>LAB</manufacturer>
+    <fw_version>lab-7.0</fw_version>
+    <components><component><manufacturer>LAB-RADIO</manufacturer><sw_version>radio-2.0</sw_version></component></components>
+    <smgw_id>elab0100000001.sm</smgw_id>
+  </attributes>
+</object>

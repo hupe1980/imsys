@@ -44,6 +44,41 @@ async fn assert_no_wan_dial(listener: &TcpListener) {
 }
 
 #[tokio::test]
+async fn provisioned_signing_key_must_match_leaf_before_handshake() -> Result<()> {
+    use openssl::{pkey::PKey, x509::X509};
+    use smgw_cls::transport::TlsIdentity;
+
+    let dir = fixture()?;
+    let pki = dir.path().join("pki");
+    let han = pki.join("han");
+    let chain = fs::read(han.join("cls.chain.pem"))?;
+    let wrong_key = fs::read(han.join("smgw.key.pem"))?;
+    assert!(matches!(
+        TlsIdentity::from_pem(&chain, &wrong_key),
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput
+    ));
+    assert!(TlsIdentity::from_pem(b"", &wrong_key).is_err());
+    assert!(matches!(
+        TlsIdentity::from_pem(&chain, b"invalid key"),
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput
+            && error.to_string() == "unable to load TLS signing key"
+    ));
+
+    let mut certs = X509::stack_from_pem(&chain)?.into_iter();
+    let key = PKey::private_key_from_pem(&fs::read(han.join("cls.key.pem"))?)?;
+    let identity = TlsIdentity::new(certs.next().unwrap(), certs.collect(), key)?;
+    let root = X509::from_pem(&fs::read(han.join("root.pem"))?)?;
+    let peer = X509::from_pem(&fs::read(han.join("smgw.chain.pem"))?)?;
+    let client = TlsEndpoint::from_identity(identity, &root, &peer)?;
+    let gateway = TlsEndpoint::load(&pki, "han", "smgw", "cls")?;
+    let socket = listener().await?;
+    let _sessions = tokio::try_join!(client.connect(socket.local_addr()?, ROUTE, SETUP), async {
+        gateway.accept(socket.accept().await?.0, SETUP).await
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn unknown_sni_opens_no_wan_connection() -> Result<()> {
     let dir = fixture()?;
     let pki = dir.path().join("pki");

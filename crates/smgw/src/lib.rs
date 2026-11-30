@@ -1,20 +1,24 @@
-#![cfg_attr(not(feature = "wakeup-verify"), no_std)]
+#![cfg_attr(not(any(feature = "wakeup-store", feature = "management")), no_std)]
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-mod minute;
-mod registration;
+#[cfg(feature = "wakeup-verify")]
+extern crate alloc;
 
+pub use smgw_core::{taf1, taf2, taf6, taf7, taf8, taf9, taf10, taf14, taf15};
+
+#[cfg(feature = "cls")]
 pub use smgw_cls as cls;
-pub mod taf1;
-pub mod taf10;
-pub mod taf14;
-pub mod taf15;
-pub mod taf2;
-pub mod taf6;
-pub mod taf7;
-pub mod taf8;
-pub mod taf9;
+#[cfg(feature = "lmn")]
+pub use smgw_lmn as lmn;
 
-#[cfg(feature = "wakeup")]
-pub mod wakeup;
+#[cfg(feature = "management")]
+pub mod management;
+
+/// Decode a wake-up datagram and optionally authenticate it on the host.
+pub mod wakeup {
+    pub use smgw_core::wakeup::*;
+
+    #[cfg(feature = "wakeup-verify")]
+    pub mod verify;
+}

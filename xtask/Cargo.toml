@@ -10,10 +10,15 @@ license.workspace = true
 [dependencies]
 openssl.workspace = true
 tempfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+gwa-core.workspace = true
 
 [target.'cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+smgw = { path = "../crates/smgw", features = ["management"] }
 smgw-cls = { workspace = true, features = ["runtime"] }
 tokio.workspace = true

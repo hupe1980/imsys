@@ -1,0 +1,56 @@
+[package]
+name = "smgw-lmn"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Allocation-free DLMS/COSEM, SML and OMS meter acquisition for smart meter gateways"
+repository.workspace = true
+homepage.workspace = true
+keywords = ["smgw", "smart-meter", "dlms", "sml", "oms"]
+categories = ["embedded", "no-std"]
+
+[features]
+default = ["acquisition"]
+acquisition = ["dep:smgw-core", "dlms-cosem-kit/client"]
+blocking = ["acquisition", "dlms-cosem-kit/std"]
+loopback-client = ["blocking", "sml", "sml-kit/std", "dlms-cosem-kit/suite0", "dlms-cosem-kit/wrapper"]
+loopback-meter = ["dep:mme", "dep:sml-kit", "sml-kit/std", "dlms-cosem-kit/std", "dlms-cosem-kit/server", "dlms-cosem-kit/suite0", "dlms-cosem-kit/wrapper"]
+simulator = ["loopback-client", "loopback-meter"]
+sml = ["dep:smgw-core", "dep:sml-kit"]
+mbus = ["dep:smgw-core", "dep:mbus-kit"]
+
+[dependencies]
+mme = { workspace = true, optional = true }
+smgw-core = { workspace = true, optional = true }
+dlms-cosem-kit = { version = "0.4", default-features = false }
+sml-kit = { version = "0.1.2", default-features = false, optional = true }
+mbus-kit = { version = "0.3", default-features = false, features = ["oms"], optional = true }
+
+[[example]]
+name = "dlms_backfill"
+required-features = ["simulator"]
+
+[[example]]
+name = "sml_backfill"
+required-features = ["simulator"]
+
+[[example]]
+name = "oms_gas"
+required-features = ["mbus"]
+
+[[test]]
+name = "dlms_backfill"
+required-features = ["acquisition"]
+
+[[test]]
+name = "oms_gas"
+required-features = ["mbus"]
+
+[[test]]
+name = "sml_backfill"
+required-features = ["simulator"]
+
+[package.metadata.docs.rs]
+all-features = true

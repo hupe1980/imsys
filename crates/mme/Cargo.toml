@@ -1,0 +1,12 @@
+[package]
+name = "mme"
+description = "Fixed-capacity electricity meter model for deterministic mME simulations"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["smart-meter", "energy", "simulation", "no-std"]
+categories = ["embedded", "no-std"]

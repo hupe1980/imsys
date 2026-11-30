@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Private test credentials for the CLS loopback simulator.
+//! Private test credentials for the loopback simulators.
 
 use openssl::asn1::Asn1Time;
 use openssl::bn::{BigNum, MsbOption};
@@ -8,12 +8,12 @@ use openssl::ec::{EcGroup, EcKey};
 use openssl::error::ErrorStack;
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
-use openssl::pkey::{PKey, Private};
+use openssl::pkey::{HasPublic, PKey, PKeyRef, Private, Public};
 use openssl::x509::extension::{
     AuthorityKeyIdentifier, BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName,
     SubjectKeyIdentifier,
 };
-use openssl::x509::{X509, X509NameBuilder};
+use openssl::x509::{X509, X509NameBuilder, X509ReqRef};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
@@ -36,8 +36,27 @@ struct Identity {
 fn issue(name: &str, purpose: Purpose, issuer: Option<&Identity>, epoch: i64) -> Result<Identity> {
     let group = EcGroup::from_curve_name(Nid::BRAINPOOL_P256R1)?;
     let key = PKey::from_ec_key(EcKey::generate(&group)?)?;
+    let cert = issue_certificate(
+        name,
+        purpose,
+        issuer,
+        epoch,
+        &key,
+        issuer.map_or(&key, |ca| &ca.key),
+    )?;
+    Ok(Identity { cert, key })
+}
+
+fn issue_certificate(
+    name: &str,
+    purpose: Purpose,
+    issuer: Option<&Identity>,
+    epoch: i64,
+    key: &PKeyRef<impl HasPublic>,
+    signer: &PKeyRef<Private>,
+) -> Result<X509> {
     let mut subject = X509NameBuilder::new()?;
-    subject.append_entry_by_nid(Nid::ORGANIZATIONNAME, "smgw-cls local test fixtures")?;
+    subject.append_entry_by_nid(Nid::ORGANIZATIONNAME, "smgw local test fixtures")?;
     subject.append_entry_by_nid(Nid::COMMONNAME, name)?;
     let subject = subject.build();
     let mut cert = X509::builder()?;
@@ -48,7 +67,7 @@ fn issue(name: &str, purpose: Purpose, issuer: Option<&Identity>, epoch: i64) ->
     cert.set_serial_number(&serial)?;
     cert.set_subject_name(&subject)?;
     cert.set_issuer_name(issuer.map_or(&subject, |ca| ca.cert.subject_name()))?;
-    cert.set_pubkey(&key)?;
+    cert.set_pubkey(key)?;
     let before = Asn1Time::from_unix(epoch - 60)?;
     let after = Asn1Time::from_unix(epoch + 7 * 24 * 60 * 60)?;
     cert.set_not_before(&before)?;
@@ -94,11 +113,8 @@ fn issue(name: &str, purpose: Purpose, issuer: Option<&Identity>, epoch: i64) ->
             cert.append_extension(san)?;
         }
     }
-    cert.sign(issuer.map_or(&key, |ca| &ca.key), MessageDigest::sha256())?;
-    Ok(Identity {
-        cert: cert.build(),
-        key,
-    })
+    cert.sign(signer, MessageDigest::sha256())?;
+    Ok(cert.build())
 }
 
 fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -127,6 +143,7 @@ fn issue_leg(
     server: &str,
     epoch: i64,
     manifest: &mut String,
+    server_key: Option<&PKeyRef<Public>>,
 ) -> Result<()> {
     let dir = base.join(leg);
     fs::create_dir(&dir)?;
@@ -143,26 +160,61 @@ fn issue_leg(
         epoch,
     )?;
     let intermediate = ca.cert.to_pem()?;
-    fs::write(dir.join("root.pem"), root.cert.to_pem()?)?;
-    fs::write(dir.join("intermediate.pem"), &intermediate)?;
+    let isolated = leg == "management";
+    let anchor = root.cert.to_pem()?;
+    if isolated {
+        for role in [client, server] {
+            let bundle = dir.join(role);
+            let mut directory = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                directory.mode(0o700);
+            }
+            directory.create(&bundle)?;
+            fs::write(bundle.join("root.pem"), &anchor)?;
+        }
+    } else {
+        fs::write(dir.join("root.pem"), &anchor)?;
+        fs::write(dir.join("intermediate.pem"), &intermediate)?;
+    }
     for (role, purpose, tls_role) in [
         (client, Purpose::Client, "client"),
         (server, Purpose::Server, "server"),
     ] {
         let host = format!("{role}.test");
-        let leaf = issue(&host, purpose, Some(&ca), epoch)?;
-        let mut chain = leaf.cert.to_pem()?;
+        let (keyfile, chainfile, root_path) = if isolated {
+            (
+                dir.join(role).join("tls.key.pem"),
+                dir.join(role).join("tls.chain.pem"),
+                format!("{leg}/{role}/root.pem"),
+            )
+        } else {
+            (
+                dir.join(format!("{role}.key.pem")),
+                dir.join(format!("{role}.chain.pem")),
+                format!("{leg}/root.pem"),
+            )
+        };
+        let cert = if let Some(key) = server_key.filter(|_| role == server) {
+            issue_certificate(&host, purpose, Some(&ca), epoch, key, &ca.key)?
+        } else {
+            let leaf = issue(&host, purpose, Some(&ca), epoch)?;
+            write_private(&keyfile, &leaf.key.private_key_to_pem_pkcs8()?)?;
+            leaf.cert
+        };
+        let mut chain = cert.to_pem()?;
         chain.extend_from_slice(&intermediate);
-        fs::write(dir.join(format!("{role}.chain.pem")), chain)?;
-        write_private(
-            &dir.join(format!("{role}.key.pem")),
-            &leaf.key.private_key_to_pem_pkcs8()?,
-        )?;
+        fs::write(chainfile, &chain)?;
+        if isolated {
+            let peer = if role == client { server } else { client };
+            fs::write(dir.join(peer).join("peer.chain.pem"), &chain)?;
+        }
         use std::fmt::Write;
         writeln!(
             manifest,
-            "{leg}\t{role}\t{tls_role}\t{host}\t{}\t{leg}/root.pem\t{epoch}",
-            fingerprint(&leaf.cert)?
+            "{leg}\t{role}\t{tls_role}\t{host}\t{}\t{root_path}\t{epoch}",
+            fingerprint(&cert)?
         )?;
     }
     Ok(())
@@ -170,6 +222,23 @@ fn issue_leg(
 
 /// Create a new fixture directory. Private CA keys stay in memory.
 pub fn generate(out: &Path) -> Result<()> {
+    generate_with_public_key(out, None)
+}
+
+/// Issue the HAN gateway fixture certificate to the key in a signed Brainpool CSR.
+/// Subject, extensions and trust anchors are fixed by the fixture profile.
+/// The caller supplies the matching HAN gateway key reference separately.
+pub fn generate_with_han_gateway_csr(out: &Path, csr: &X509ReqRef) -> Result<()> {
+    let key = csr.public_key()?;
+    let ec = key.ec_key()?;
+    if ec.group().curve_name() != Some(Nid::BRAINPOOL_P256R1) || !csr.verify(&key)? {
+        return Err("expected a signed Brainpool P-256 HAN gateway CSR".into());
+    }
+    ec.check_key()?;
+    generate_with_public_key(out, Some(&key))
+}
+
+fn generate_with_public_key(out: &Path, server_key: Option<&PKeyRef<Public>>) -> Result<()> {
     if out.symlink_metadata().is_ok() {
         return Err(
             io::Error::new(io::ErrorKind::AlreadyExists, "destination already exists").into(),
@@ -194,8 +263,45 @@ pub fn generate(out: &Path) -> Result<()> {
         .try_into()?;
     let mut manifest =
         String::from("leg\trole\ttls_role\tdns_name\tsha256\ttrust_anchor\tverify_at_unix\n");
-    issue_leg(stage.path(), "han", "cls", "smgw", epoch, &mut manifest)?;
-    issue_leg(stage.path(), "wan", "smgw", "aemt", epoch, &mut manifest)?;
+    issue_leg(
+        stage.path(),
+        "han",
+        "cls",
+        "smgw",
+        epoch,
+        &mut manifest,
+        server_key,
+    )?;
+    issue_leg(
+        stage.path(),
+        "wan",
+        "smgw",
+        "aemt",
+        epoch,
+        &mut manifest,
+        None,
+    )?;
+    issue_leg(
+        stage.path(),
+        "management",
+        "smgw",
+        "gwa",
+        epoch,
+        &mut manifest,
+        None,
+    )?;
+    // The administrator signs wake-ups independently of either TLS identity.
+    let management = stage.path().join("management");
+    let group = EcGroup::from_curve_name(Nid::BRAINPOOL_P256R1)?;
+    let signer = PKey::from_ec_key(EcKey::generate(&group)?)?;
+    write_private(
+        &management.join("gwa/wakeup.key.pem"),
+        &signer.private_key_to_pem_pkcs8()?,
+    )?;
+    fs::write(
+        management.join("smgw/wakeup.pub.pem"),
+        signer.public_key_to_pem()?,
+    )?;
     fs::write(stage.path().join("manifest.tsv"), manifest)?;
     publish_directory(stage.path(), out)?;
     // The path moved. Prevent cleanup from touching a newly recreated staging path.

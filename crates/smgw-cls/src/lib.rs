@@ -40,3 +40,7 @@ pub mod transport;
 
 #[cfg(feature = "fnn-bridge")]
 pub mod bridge;
+
+/// CLS.EEDI message types, backend and device engines, and MQTT 5 sessions.
+#[cfg(feature = "eedi")]
+pub use cls_eedi as eedi;

@@ -8,31 +8,20 @@
 //! [TR-03109-1 v1.1 §3.2.4.3]: https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR03109-1.pdf?__blob=publicationFile&v=4
 //! [test specification, table 4.52]: https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Testspezifikation.pdf?__blob=publicationFile&v=3
 
-use super::{ParseError, SignatureWidth, parse};
+use super::{ECDSA_PLAIN_SHA256_OID, ParseError, SignatureWidth, parse};
+use alloc::collections::VecDeque;
 use core::{fmt, num::NonZeroU8, time::Duration};
-use openssl::bn::BigNum;
-use openssl::ecdsa::EcdsaSig;
-use openssl::error::ErrorStack;
-use openssl::hash::MessageDigest;
-use openssl::nid::Nid;
-use openssl::pkey::{PKey, Public};
-use openssl::sign::Verifier;
-use std::collections::VecDeque;
+pub use smgw_sec::BrainpoolP256Verifier;
 
 #[cfg(feature = "wakeup-store")]
 mod store;
 
-// 0.4.0.127.0.7.1.1.4.1.3 (ecdsa-plain-SHA256).
-const SHA256_OID: &[u8] = &[4, 0, 127, 0, 7, 1, 1, 4, 1, 3];
-
 /// Local rejection reason. A network service should keep these diagnostics local.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum VerifyError {
+pub enum VerifyError<E> {
     /// Wire-format check failed.
     Parse(ParseError),
-    /// Public key is outside the configured Brainpool P-256 profile.
-    Key,
     /// The configured gateway identifier is structurally invalid.
     InvalidRecipientId,
     /// The packet addresses a different recipient.
@@ -56,14 +45,13 @@ pub enum VerifyError {
     #[cfg(feature = "wakeup-store")]
     Store(redb::Error),
     /// The cryptographic backend returned an error.
-    Crypto(ErrorStack),
+    Crypto(E),
 }
 
-impl fmt::Display for VerifyError {
+impl<E: fmt::Display> fmt::Display for VerifyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Parse(e) => return e.fmt(f),
-            Self::Key => "expected a valid Brainpool P-256 public key",
             Self::InvalidRecipientId => "invalid configured gateway identifier",
             Self::Recipient => "unexpected management recipient",
             Self::Algorithm => "unsupported management signature algorithm",
@@ -83,8 +71,8 @@ impl fmt::Display for VerifyError {
     }
 }
 
-impl std::error::Error for VerifyError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl<E: core::error::Error + 'static> core::error::Error for VerifyError<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Parse(e) => Some(e),
             #[cfg(feature = "wakeup-store")]
@@ -95,21 +83,27 @@ impl std::error::Error for VerifyError {
     }
 }
 
-impl From<ErrorStack> for VerifyError {
-    fn from(error: ErrorStack) -> Self {
-        Self::Crypto(error)
-    }
-}
-
 /// Stateful verifier bound to one configured recipient and one GWA signer.
 ///
 /// Retain one instance for its entire verification session. Replay state lives in
 /// memory by default. The optional `wakeup-store` feature can persist it across
 /// restarts and signing-key rotation. Rate limits are per instance. The timestamp rule
 /// also rejects authentic messages arriving out of order or within the same second.
-pub struct WakeUpVerifier {
+///
+/// ```
+/// use core::num::NonZeroU8;
+/// use smgw::wakeup::verify::{BrainpoolP256Verifier, VerifyError, WakeUpVerifier};
+///
+/// fn commission<V: BrainpoolP256Verifier>(
+///     recipient: [u8; 9],
+///     trusted_key: V,
+/// ) -> Result<WakeUpVerifier<V>, VerifyError<V::Error>> {
+///     WakeUpVerifier::new(recipient, trusted_key, NonZeroU8::new(16).unwrap())
+/// }
+/// ```
+pub struct WakeUpVerifier<V> {
     recipient: [u8; 9],
-    key: PKey<Public>,
+    key: V,
     budget: NonZeroU8,
     attempts: VecDeque<Duration>,
     last_monotonic: Duration,
@@ -118,22 +112,17 @@ pub struct WakeUpVerifier {
     store: Option<store::ReplayStore>,
 }
 
-impl WakeUpVerifier {
+impl<V: BrainpoolP256Verifier> WakeUpVerifier<V> {
     /// Bind a recipient to the public key from its trusted, currently valid
     /// GWA_WAN_SIG_CRT. The caller owns certificate policy, path and revocation checks.
     pub fn new(
         recipient: [u8; 9],
-        key: PKey<Public>,
+        key: V,
         attempts_per_minute: NonZeroU8,
-    ) -> Result<Self, VerifyError> {
+    ) -> Result<Self, VerifyError<V::Error>> {
         if !super::valid_recipient(&recipient) {
             return Err(VerifyError::InvalidRecipientId);
         }
-        let ec = key.ec_key().map_err(|_| VerifyError::Key)?;
-        if ec.group().curve_name() != Some(Nid::BRAINPOOL_P256R1) {
-            return Err(VerifyError::Key);
-        }
-        ec.check_key().map_err(|_| VerifyError::Key)?;
         Ok(Self {
             recipient,
             key,
@@ -161,7 +150,7 @@ impl WakeUpVerifier {
     pub fn with_replay_database(
         mut self,
         path: impl AsRef<std::path::Path>,
-    ) -> Result<Self, VerifyError> {
+    ) -> Result<Self, VerifyError<V::Error>> {
         if self.store.is_some() {
             return Err(VerifyError::StoreAlreadyConfigured);
         }
@@ -185,7 +174,7 @@ impl WakeUpVerifier {
         packet: &[u8],
         synchronized_unix_seconds: i64,
         monotonic: Duration,
-    ) -> Result<i64, VerifyError> {
+    ) -> Result<i64, VerifyError<V::Error>> {
         if monotonic < self.last_monotonic {
             return Err(VerifyError::ClockRegression);
         }
@@ -194,7 +183,7 @@ impl WakeUpVerifier {
         if message.recipient_id != &self.recipient {
             return Err(VerifyError::Recipient);
         }
-        if message.algorithm_oid != SHA256_OID {
+        if message.algorithm_oid != ECDSA_PLAIN_SHA256_OID {
             return Err(VerifyError::Algorithm);
         }
         if self
@@ -217,14 +206,19 @@ impl WakeUpVerifier {
             return Err(VerifyError::RateLimited);
         }
         self.attempts.push_back(monotonic);
-        // OpenSSL's EVP verifier takes a DER sequence. The packet carries two
-        // fixed-width, big-endian unsigned integers.
-        let signature = EcdsaSig::from_private_components(
-            BigNum::from_slice(message.r)?,
-            BigNum::from_slice(message.s)?,
-        )?;
-        let mut verifier = Verifier::new(MessageDigest::sha256(), &self.key)?;
-        if !verifier.verify_oneshot(&signature.to_der()?, message.signed_bytes)? {
+        let r = message
+            .r
+            .try_into()
+            .map_err(|_| VerifyError::Parse(ParseError::Length))?;
+        let s = message
+            .s
+            .try_into()
+            .map_err(|_| VerifyError::Parse(ParseError::Length))?;
+        if !self
+            .key
+            .verify(message.signed_bytes, r, s)
+            .map_err(VerifyError::Crypto)?
+        {
             return Err(VerifyError::Signature);
         }
         #[cfg(feature = "wakeup-store")]
@@ -244,8 +238,14 @@ impl WakeUpVerifier {
 mod tests {
     use super::*;
     use openssl::ec::{EcGroup, EcKey};
-    use openssl::pkey::Private;
     use openssl::sign::Signer;
+    use openssl::{
+        ecdsa::EcdsaSig,
+        hash::MessageDigest,
+        nid::Nid,
+        pkey::{PKey, Private},
+    };
+    use smgw_sec::openssl::BrainpoolP256PublicKey;
 
     const RECIPIENT: [u8; 9] = *b"\x0eTST\x00\x00\x00\x00\x01";
     const NOW: i64 = 1_700_000_000;
@@ -256,11 +256,11 @@ mod tests {
         PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap()
     }
 
-    fn public(key: &PKey<Private>) -> PKey<Public> {
-        PKey::public_key_from_der(&key.public_key_to_der().unwrap()).unwrap()
+    fn public(key: &PKey<Private>) -> BrainpoolP256PublicKey {
+        BrainpoolP256PublicKey::from_pem(&key.public_key_to_pem().unwrap()).unwrap()
     }
 
-    fn verifier(key: &PKey<Private>, budget: u8) -> WakeUpVerifier {
+    fn verifier(key: &PKey<Private>, budget: u8) -> WakeUpVerifier<BrainpoolP256PublicKey> {
         WakeUpVerifier::new(RECIPIENT, public(key), NonZeroU8::new(budget).unwrap()).unwrap()
     }
 
@@ -275,7 +275,7 @@ mod tests {
         packet[12..20].copy_from_slice(&timestamp.to_le_bytes());
         packet[20..32].fill(11);
         packet[32..34].copy_from_slice(&[1, 10]);
-        packet[34..44].copy_from_slice(SHA256_OID);
+        packet[34..44].copy_from_slice(ECDSA_PLAIN_SHA256_OID);
         let mut signer = Signer::new(MessageDigest::sha256(), key).unwrap();
         let signature =
             EcdsaSig::from_der(&signer.sign_oneshot_to_vec(&packet[..32]).unwrap()).unwrap();
@@ -323,13 +323,52 @@ mod tests {
             Err(VerifyError::Signature)
         ));
         assert_eq!(validator.verify(&fixture, NOW, ZERO).unwrap(), NOW);
+    }
+
+    #[test]
+    fn provider_failure_consumes_an_attempt_without_advancing_replay() {
+        // Simulate a temporary device failure and then verify with the real key.
+        struct Recovering {
+            key: BrainpoolP256PublicKey,
+            first_call: bool,
+        }
+
+        impl BrainpoolP256Verifier for Recovering {
+            type Error = core::fmt::Error;
+
+            fn verify(
+                &mut self,
+                message: &[u8],
+                r: &[u8; 32],
+                s: &[u8; 32],
+            ) -> Result<bool, Self::Error> {
+                if core::mem::take(&mut self.first_call) {
+                    return Err(core::fmt::Error);
+                }
+                self.key.verify(message, r, s).map_err(|_| core::fmt::Error)
+            }
+        }
+
+        let signer = key(Nid::BRAINPOOL_P256R1);
+        let packet = signed_fixture(&signer, NOW);
+        let provider = Recovering {
+            key: public(&signer),
+            first_call: true,
+        };
+        let mut verifier = WakeUpVerifier::new(RECIPIENT, provider, NonZeroU8::MIN).unwrap();
         assert!(matches!(
-            WakeUpVerifier::new(
-                RECIPIENT,
-                public(&key(Nid::X9_62_PRIME256V1)),
-                NonZeroU8::MIN
-            ),
-            Err(VerifyError::Key)
+            verifier.verify(&packet, NOW, ZERO),
+            Err(VerifyError::Crypto(_))
+        ));
+        assert!(matches!(
+            verifier.verify(&packet, NOW, ZERO),
+            Err(VerifyError::RateLimited)
+        ));
+        let later = Duration::from_secs(60);
+        assert_eq!(verifier.verify(&packet, NOW, later).unwrap(), NOW);
+        assert!(matches!(
+            verifier.verify(&packet, NOW, later),
+            Err(VerifyError::Replay)
         ));
     }
 

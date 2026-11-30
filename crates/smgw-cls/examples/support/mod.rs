@@ -1,10 +1,9 @@
 //! Single-association, read-only MMS peers for the loopback examples.
-use std::{
-    io,
-    net::Ipv4Addr,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+mod gateway;
+#[cfg(test)]
+pub(super) use gateway::SESSION;
+pub(super) use gateway::{Result, pki_directory};
+use std::{io, path::Path, time::Duration};
 
 use iec61850_kit::{
     Error, Fc, Limits, ObjectReference, Result as MmsResult,
@@ -19,18 +18,12 @@ use iec61850_kit::{
     },
     server::{Acsi, Answer, Ied},
 };
-use smgw_cls::transport::{SmgwProxy, TlsEndpoint};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     time::timeout,
 };
 use tokio_openssl::SslStream;
-
-pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const ROUTE: &str = "meter.test";
-const HANDSHAKE: Duration = Duration::from_secs(5);
-pub(super) const SESSION: Duration = Duration::from_secs(15);
 
 /// Write pending MMS frames before returning each event, including release confirmation.
 pub(super) async fn next_event(
@@ -205,55 +198,11 @@ pub(super) async fn round_trip<T>(
     ied: Ied,
     read: impl AsyncFnOnce(&mut Reader<SslStream<TcpStream>>) -> MmsResult<T>,
 ) -> Result<T> {
-    let gateway = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let emt = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let cls = TlsEndpoint::load(dir, "han", "cls", "smgw")?;
-    let aemt = TlsEndpoint::load(dir, "wan", "aemt", "smgw")?;
-    let mut proxy = SmgwProxy::new(
-        TlsEndpoint::load(dir, "han", "smgw", "cls")?,
-        TlsEndpoint::load(dir, "wan", "smgw", "aemt")?,
-        ROUTE.into(),
-        emt.local_addr()?,
-        "aemt.test".into(),
-        HANDSHAKE,
-        SESSION,
-    )?;
-    let gateway_addr = gateway.local_addr()?;
-    let provider = async {
-        let stream = cls.connect(gateway_addr, ROUTE, HANDSHAKE).await?;
-        serve_ied(stream, ied).await.map_err(Into::into)
-    };
-    let relay = async {
-        let (stream, _) = gateway.accept().await?;
-        proxy.relay(stream).await?;
-        Result::Ok(())
-    };
-    let reader = async {
-        let (socket, _) = emt.accept().await?;
-        read_session(aemt.accept(socket, HANDSHAKE).await?, read)
-            .await
-            .map_err(Into::into)
-    };
-    let (_, _, result) =
-        timeout(SESSION, async { tokio::try_join!(provider, relay, reader) }).await??;
-    Ok(result)
-}
-
-pub(super) fn pki_directory(name: &str, description: &str) -> Result<Option<PathBuf>> {
-    let mut args = std::env::args_os().skip(1);
-    let dir = args.next().unwrap_or_else(|| "target/test-pki".into());
-    if args.next().is_some() {
-        return Err(format!("usage: {name} [PKI_DIRECTORY]").into());
-    }
-    if dir == "--help" || dir == "-h" {
-        println!(
-            "{description}\n\nUsage: {name} [PKI_DIRECTORY]\nDefault: target/test-pki\nGenerate fixtures: cargo run -p xtask -- gen-pki"
-        );
-        return Ok(None);
-    }
-    let dir = PathBuf::from(dir);
-    if !dir.is_dir() {
-        return Err(format!("PKI directory {} is missing. Generate it with cargo run -p xtask -- gen-pki <DIRECTORY>.", dir.display()).into());
-    }
-    Ok(Some(dir))
+    gateway::through_gateway(
+        dir,
+        "meter.test",
+        async |stream| Ok(serve_ied(stream, ied).await?),
+        async |stream| Ok(read_session(stream, read).await?),
+    )
+    .await
 }

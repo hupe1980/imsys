@@ -1,21 +1,21 @@
 # smgw
 
-Metering and management primitives for a smart meter gateway. The metering models work in `no_std` without allocating. Each example runs from the workspace root with `cargo run -p smgw --example <name>`.
+Compose metering, meter acquisition and CLS sessions in a smart meter gateway application. The default build exposes the nine allocation-free metering profiles from `smgw-core` and the structural wake-up parser. Each adapter uses the same domain types as the standalone crates.
 
-| Example | What it shows |
+| Cargo feature | Gateway API |
 | --- | --- |
-| `taf1` | Select one cumulative reading at the commissioned monthly billing close. |
-| `taf2` | Assign measured energy to tariff registers across a switch. |
-| `taf6` | Retrieve one daily opening balance from six weeks of billing history. |
-| `taf7` | Preserve the original readings, timestamps, quality and missing slots for one electricity channel. |
-| `taf8` | Calculate mean and maximum demand from registered electricity readings. |
-| `taf9` | Report instantaneous measured active power periodically, on demand or at a threshold crossing. |
-| `taf10` | Report grid voltage under a pseudonym and detect a threshold crossing. Also supports active power, current, frequency and phase angles. |
-| `taf14` | Deliver a block of readings and identify the sample that crossed a service threshold. |
-| `taf15` | Backfill the meter’s registered history and replay overlapping reads. |
+| Default | `smgw::taf1` through the supported profiles and `smgw::wakeup::parse` for borrowed, unverified packet fields |
+| `lmn` | `smgw::lmn::dlms::read_profile` imports a selected meter buffer into `smgw::taf15::Profile` |
+| `lmn-blocking` | `smgw::lmn::dlms::BlockingReader` reads over a commissioned meter association with an explicit per-GET byte limit |
+| `lmn-sml` | `smgw::lmn::sml::read_profile_pack` and `capture_reading` import SML electricity meter profiles and push readings |
+| `lmn-oms` | `smgw::lmn::mbus::capture_telegram` records authenticated wireless M-Bus (OMS) gas telegrams |
+| `cls` | `smgw::cls` exposes the allocation-free CLS session engine and relay models |
+| `wakeup-verify` | Verify through a commissioned `smgw_sec::BrainpoolP256Verifier` and check recipient, freshness and replay watermark |
+| `management` | Serve or request the synthetic meter-profile resource over a pinned management TLS session |
+| `wakeup-store` | Persist the verified watermark across restarts with redb |
 
-For gateway administrator wake-ups, enable `wakeup` to parse a datagram, `wakeup-verify` to authenticate it with OpenSSL, or `wakeup-store` to persist its replay watermark in redb. Run `just wakeup` to verify the bundled fixture.
+For the supplied Brainpool implementation, enable the `openssl` feature on `smgw-sec` and construct a `BrainpoolP256PublicKey` from a trusted public key. The `wakeup-verify` policy uses `no_std` and `alloc`.
 
-The allocation-free CLS session engine is available under `smgw::cls`. For the TLS simulator and protocol adapters, enable the corresponding features on `smgw-cls`.
+Verify the bundled signature with `cargo run -p smgw --features wakeup-verify --example wakeup_verify -- --fixture`.
 
-[Metering guide](https://hupe1980.github.io/smgw/guide/metering/) · [Load profiles](https://hupe1980.github.io/smgw/guide/load-profiles/) · [Wake-up verification](https://hupe1980.github.io/smgw/guide/wakeup/) · [Changelog](https://github.com/hupe1980/smgw/blob/main/CHANGELOG.md)
+[Metering guide](https://hupe1980.github.io/imsys/guide/metering/) · [Load profiles](https://hupe1980.github.io/imsys/guide/load-profiles/) · [Wake-up verification](https://hupe1980.github.io/imsys/guide/wakeup/) · [CLS sessions](https://hupe1980.github.io/imsys/guide/cls/)
