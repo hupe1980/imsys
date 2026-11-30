@@ -42,7 +42,38 @@ jobs:
       - name: Authenticate to crates.io
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
-      - name: Publish workspace crates
+      - name: Publish the crates not yet on crates.io at this version
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --locked --registry crates-io --workspace --exclude xtask
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          packages=()
+          # A re-run, or a crate first published by hand, skips what is already there.
+          for name in $(cargo metadata --locked --no-deps --format-version 1 |
+              jq -r '.packages[] | select(.publish == null) | .name'); do
+            if curl -fsS -A "imsys-release (github.com/hupe1980/imsys)" \
+                "https://crates.io/api/v1/crates/$name/$version" > /dev/null; then
+              echo "$name $version is already published"
+            else
+              packages+=(-p "$name")
+            fi
+          done
+          if (( ${#packages[@]} )); then
+            cargo publish --locked --registry crates-io "${packages[@]}"
+          fi
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release notes from the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" '$0 == v {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" --title "imsys $version" --notes-file notes.md --verify-tag
