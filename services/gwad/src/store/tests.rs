@@ -269,6 +269,9 @@ async fn postgres_contract() -> Result<()> {
     receipts::check(&url, &key, other, window)
         .await
         .map_err(|e| format!("receipt admission contract: {e}"))?;
+    receipts::grant_waits_for_claim(&url, &key, other)
+        .await
+        .map_err(|e| format!("grant during a claim: {e}"))?;
     resumed.store.db.close().await?;
     independent.store.db.close().await?;
     dispatch::test_worker(&url, &key, sibling.id, separate.id).await?;

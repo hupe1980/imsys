@@ -271,3 +271,57 @@ pub(super) async fn check(
         .bind(&reviewer.employee).execute(&mut admin.db).await?;
     Ok(())
 }
+
+/// A grant for an employee whose receipt a worker is claiming must wait for the
+/// claim, not deadlock with it: the claim locks the operator, then records the
+/// attempt (a key-share lock on the principal), while a grant locks the
+/// principal, then the operator. Both must take the principal first.
+pub(super) async fn grant_waits_for_claim(
+    url: &str,
+    key: &str,
+    mut recipient: [u8; 9],
+) -> Result<()> {
+    recipient[4] = 4;
+    let mut admin = Store::connect(url).await?;
+    commission(
+        &mut admin,
+        recipient,
+        [8; 32],
+        &format!("{key}-claim-route"),
+    )
+    .await?;
+    let employee = format!("{key}-claimer");
+    admin
+        .grant(&employee, true, Some(vec![recipient.to_vec()]))
+        .await?;
+    let (gateway, issuance): (i64, i64) = sqlx::query_as(
+        "SELECT g.id, o.issuance_id FROM gwad.gateways g, gwad.operators o
+         WHERE g.recipient=$1 AND o.employee=$2",
+    )
+    .bind(recipient.as_slice())
+    .bind(&employee)
+    .fetch_one(&mut admin.db)
+    .await?;
+
+    let mut worker = Store::connect(url).await?;
+    let mut claim = worker.db.begin().await?;
+    assert!(access::authorize_issuance(&mut claim, &employee, issuance, gateway).await?);
+    let regrant = tokio::spawn({
+        let (url, employee) = (url.to_owned(), employee.clone());
+        async move {
+            Store::connect(&url)
+                .await?
+                .grant(&employee, false, Some(vec![recipient.to_vec()]))
+                .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // What INSERT INTO dispatch_attempts takes through its foreign key.
+    sqlx::query("SELECT FROM gwad.principals WHERE employee=$1 FOR KEY SHARE")
+        .bind(&employee)
+        .execute(&mut *claim)
+        .await?;
+    claim.commit().await?;
+    regrant.await.map_err(|e| e.to_string())??;
+    Ok(())
+}

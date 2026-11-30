@@ -146,6 +146,13 @@ pub(super) async fn authorize_issuance(
     issuance_id: i64,
     gateway: i64,
 ) -> Result<bool> {
+    // Principal before operator, like every grant change: the claim later records
+    // its attempt, whose foreign key share-locks the principal. Taking it last
+    // would deadlock with a grant that holds the principal and waits for the operator.
+    sqlx::query("SELECT FROM gwad.principals WHERE employee=$1 FOR SHARE")
+        .bind(employee)
+        .execute(&mut **tx)
+        .await?;
     Ok(sqlx::query(
         "SELECT FROM gwad.operators o JOIN gwad.gateways g ON g.id=$3
          WHERE o.employee=$1 AND o.issuance_id=$2 AND o.writable AND o.expires_at>clock_timestamp()
