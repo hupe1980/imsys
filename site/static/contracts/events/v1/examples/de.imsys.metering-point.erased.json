@@ -1,0 +1,32 @@
+{
+  "causationid": "0193a1b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b",
+  "correlationid": "0193a1b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b",
+  "data": {
+    "also_known_as": [
+      {
+        "id": "unit-heat-pump-1",
+        "kind": "unit"
+      }
+    ],
+    "basis": "request",
+    "client_reference": "dsar-2026-11-0173",
+    "erased_at": "2026-11-30T09:31:12Z",
+    "profile": "erasure@1",
+    "subject": {
+      "id": "DE0001234567890123456789012345678",
+      "kind": "metering-point"
+    }
+  },
+  "datacategory": "standard",
+  "dataclassification": "confidential",
+  "datacontenttype": "application/json",
+  "dataregulation": "GDPR",
+  "dataschema": "urn:open-utility-stack:erasure:1",
+  "id": "metering-point-erased-7",
+  "partitionkey": "DE0001234567890123456789012345678",
+  "source": "https://gwa.example/tenants/lab/imsys",
+  "specversion": "1.0",
+  "time": "2026-11-30T09:31:12Z",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "type": "de.imsys.metering-point.erased"
+}

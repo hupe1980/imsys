@@ -1,0 +1,18 @@
+[package]
+name = "gwa-service"
+description = "The HTTP shell gwad is built on: problem details, the request guard, security headers and the desk's files"
+publish = false
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tempfile.workspace = true

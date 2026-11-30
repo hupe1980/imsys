@@ -1,0 +1,747 @@
+//! Commissioned revisions, immutable import receipts and assigned inventory views.
+use super::{Result, Store};
+use gwa_core::parse_recipient;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::{Connection, PgConnection, Postgres, QueryBuilder, Row, postgres::PgRow};
+use std::{collections::BTreeMap, net::SocketAddr};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    pub name: String,
+    pub bundle: String,
+    pub callback: SocketAddr,
+    pub wakeup: SocketAddr,
+    pub pin: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Intent {
+    pub recipient: String,
+    pub route: Option<Route>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revision {
+    pub recipient: String,
+    pub revision: i64,
+    pub active: bool,
+    pub route: Route,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub recipient: String,
+    pub before: Option<Revision>,
+    pub after: Revision,
+    pub pending: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    pub digest: String,
+    pub changes: Vec<Change>,
+}
+
+impl Preview {
+    fn digest(changes: &[Change]) -> Result<String> {
+        Ok(crate::workforce::hex(&Sha256::digest(serde_json::to_vec(
+            changes,
+        )?)))
+    }
+
+    pub fn verify(&self) -> Result<()> {
+        if self.digest != Self::digest(&self.changes)? {
+            return Err("reviewed document changed; preview the manifest again".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
+    pub request_id: String,
+    pub digest: String,
+    pub actor: String,
+    pub reason: String,
+    pub at: String,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Serialize)]
+pub struct GatewaySummary {
+    pub recipient: String,
+    pub name: String,
+    pub revision: i64,
+    pub active: bool,
+}
+
+#[derive(Serialize)]
+pub struct InventoryPage {
+    pub gateways: Vec<GatewaySummary>,
+    pub next: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct HistoryEntry {
+    pub revision: i64,
+    pub active: bool,
+    pub name: String,
+    pub pin: String,
+    pub actor: String,
+    pub reason: String,
+    pub receipt: String,
+    pub at: String,
+}
+
+#[derive(Serialize)]
+pub struct HistoryPage {
+    pub revisions: Vec<HistoryEntry>,
+    pub next: Option<i64>,
+}
+
+fn revision(row: &PgRow) -> Result<Revision> {
+    Ok(Revision {
+        recipient: row.try_get("recipient_hex")?,
+        revision: row.try_get("revision")?,
+        active: row.try_get("active")?,
+        route: Route {
+            name: row.try_get("name")?,
+            bundle: row.try_get("bundle")?,
+            callback: row.try_get::<&str, _>("callback")?.parse()?,
+            wakeup: row.try_get::<&str, _>("wakeup")?.parse()?,
+            pin: row.try_get("pin")?,
+        },
+    })
+}
+
+async fn receipt(db: &mut PgConnection, key: &str) -> Result<Option<Receipt>> {
+    let row = sqlx::query(
+        "SELECT request_id, digest, actor, reason, changes::text,
+        to_char(applied_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS at
+        FROM gwad.inventory_receipts WHERE request_id=$1",
+    )
+    .bind(key)
+    .fetch_optional(db)
+    .await?;
+    row.map(|r| {
+        Ok(Receipt {
+            request_id: r.try_get("request_id")?,
+            digest: r.try_get("digest")?,
+            actor: r.try_get("actor")?,
+            reason: r.try_get("reason")?,
+            at: r.try_get("at")?,
+            changes: serde_json::from_str(r.try_get("changes")?)?,
+        })
+    })
+    .transpose()
+}
+
+fn ordered(intents: &[Intent]) -> Result<BTreeMap<[u8; 9], &Intent>> {
+    if !(1..=500).contains(&intents.len()) {
+        return Err("a manifest needs between 1 and 500 recipients".into());
+    }
+    let mut entries = BTreeMap::new();
+    for intent in intents {
+        let id = parse_recipient(&intent.recipient)?;
+        if intent.recipient.bytes().any(|b| b.is_ascii_uppercase())
+            || entries.insert(id, intent).is_some()
+        {
+            return Err("manifest recipients must be unique and canonical".into());
+        }
+    }
+    Ok(entries)
+}
+
+async fn preview(db: &mut PgConnection, entries: &BTreeMap<[u8; 9], &Intent>) -> Result<Preview> {
+    let ids: Vec<_> = entries.keys().map(|b| b.to_vec()).collect();
+    let rows = sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex, r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin,
+        (SELECT COUNT(*) FROM gwad.jobs j WHERE j.gateway_id=g.id AND j.revision=g.current_revision AND j.state='pending') AS pending
+        FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
+        WHERE g.recipient=ANY($1)").bind(&ids).fetch_all(db).await?;
+    let mut current = BTreeMap::new();
+    for row in rows {
+        let before = revision(&row)?;
+        current.insert(
+            before.recipient.clone(),
+            (before, row.try_get::<i64, _>("pending")?),
+        );
+    }
+    let mut changes = Vec::with_capacity(entries.len());
+    for intent in entries.values() {
+        let (before, pending) = match current.remove(&intent.recipient) {
+            Some((rev, pending)) => (Some(rev), pending),
+            None => (None, 0),
+        };
+        let route = intent
+            .route
+            .as_ref()
+            .or_else(|| before.as_ref().map(|r| &r.route))
+            .ok_or("cannot retire an unknown recipient")?;
+        let active = intent.route.is_some();
+        let number = match &before {
+            Some(r) if r.active == active && &r.route == route => r.revision,
+            Some(r) => r.revision.checked_add(1).ok_or("revision limit reached")?,
+            None => 1,
+        };
+        let after = Revision {
+            recipient: intent.recipient.clone(),
+            revision: number,
+            active,
+            route: route.clone(),
+        };
+        changes.push(Change {
+            recipient: intent.recipient.clone(),
+            before,
+            after,
+            pending,
+        });
+    }
+    Ok(Preview {
+        digest: Preview::digest(&changes)?,
+        changes,
+    })
+}
+
+impl Store {
+    pub async fn preview_inventory(&mut self, intents: &[Intent]) -> Result<Preview> {
+        preview(&mut self.db, &ordered(intents)?).await
+    }
+
+    pub async fn inventory_receipt(&mut self, key: &str) -> Result<Option<Receipt>> {
+        receipt(&mut self.db, key).await
+    }
+
+    pub async fn apply_inventory(
+        &mut self,
+        intents: &[Intent],
+        review: &Preview,
+        key: &str,
+        reason: &str,
+    ) -> Result<Receipt> {
+        if !(1..=128).contains(&key.len())
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(
+                "request ID needs 1–128 ASCII letters, digits, dots, underscores or hyphens".into(),
+            );
+        }
+        if reason.trim().is_empty() || reason.len() > 256 || reason.chars().any(char::is_control) {
+            return Err(
+                "reason must be nonblank, at most 256 bytes and free of control characters".into(),
+            );
+        }
+        review.verify()?;
+        let mut tx = self.db.begin().await?;
+        // Request retries serialize separately from the single-bigint recipient locks.
+        sqlx::query("SELECT pg_advisory_xact_lock(1196904773, hashtext($1))")
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
+        if let Some(previous) = receipt(&mut tx, key).await? {
+            if previous.digest != review.digest || previous.reason != reason {
+                return Err("request ID already belongs to a different review or reason".into());
+            }
+            tx.commit().await?;
+            return Ok(previous);
+        }
+        let entries = ordered(intents)?;
+        // Insert new identities in recipient order, then use the exact key used by dispatch.
+        // Stub identities and the entire batch roll back together on a conflict.
+        let ids: Vec<_> = entries.keys().map(|id| id.to_vec()).collect();
+        sqlx::query("INSERT INTO gwad.gateways(recipient) SELECT id FROM unnest($1::bytea[]) AS incoming(id) ORDER BY id ON CONFLICT DO NOTHING")
+            .bind(&ids).execute(&mut *tx).await?;
+        let locks:Vec<bool>=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(g.id) FROM gwad.gateways g WHERE recipient=ANY($1) ORDER BY recipient")
+            .bind(&ids).fetch_all(&mut *tx).await?;
+        if locks.len() != entries.len() || locks.contains(&false) {
+            return Err("gateway busy; review again when its dispatch finishes".into());
+        }
+        // Submissions and admissions hold KEY SHARE so wake-up clock updates can proceed.
+        // Inventory needs UPDATE to fence both until its review and revisions commit.
+        sqlx::query(
+            "SELECT id FROM gwad.gateways WHERE recipient=ANY($1) ORDER BY recipient FOR UPDATE",
+        )
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+        let fresh = preview(&mut tx, &entries).await?;
+        if fresh != *review {
+            return Err(
+                "inventory, pending reads or provisioned identity changed; preview again".into(),
+            );
+        }
+        sqlx::query(
+            "INSERT INTO gwad.inventory_receipts(request_id,digest,actor,reason,changes)
+            VALUES ($1,$2,$3,$4,$5::text::jsonb)",
+        )
+        .bind(key)
+        .bind(&review.digest)
+        .bind(&self.actor)
+        .bind(reason)
+        .bind(serde_json::to_string(&review.changes)?)
+        .execute(&mut *tx)
+        .await?;
+        for change in &fresh.changes {
+            if change.before.as_ref() == Some(&change.after) {
+                continue;
+            }
+            let r = &change.after;
+            let id = parse_recipient(&r.recipient)?;
+            sqlx::query("WITH added AS (
+                INSERT INTO gwad.gateway_revisions(gateway_id,revision,active,name,bundle,callback,wakeup,peer_pin,request_id)
+                SELECT g.id,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9 FROM gwad.gateways g WHERE g.recipient=$1
+                RETURNING gateway_id,revision)
+                UPDATE gwad.gateways g SET current_revision=added.revision,name_key=$10 FROM added WHERE g.id=added.gateway_id")
+                .bind(id.as_slice()).bind(r.revision).bind(r.active).bind(&r.route.name).bind(&r.route.bundle)
+                .bind(r.route.callback.to_string()).bind(r.route.wakeup.to_string()).bind(&r.route.pin).bind(key)
+                .bind(r.route.name.trim().to_lowercase()).execute(&mut *tx).await?;
+        }
+        let applied = receipt(&mut tx, key)
+            .await?
+            .ok_or("missing inventory receipt")?;
+        tx.commit().await?;
+        Ok(applied)
+    }
+
+    pub async fn current_route(&mut self, recipient: [u8; 9]) -> Result<Option<Revision>> {
+        sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex,r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin
+            FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
+            WHERE g.recipient=$1 AND ($2::bytea IS NULL OR EXISTS(SELECT FROM gwad.visible_recipients a WHERE a.digest=$2 AND a.recipient=g.recipient))")
+            .bind(recipient.as_slice()).bind(self.credential.as_deref()).fetch_optional(&mut self.db).await?
+            .as_ref().map(revision).transpose()
+    }
+
+    pub async fn inventory_page(
+        &mut self,
+        search: &str,
+        active: Option<bool>,
+        after: Option<&str>,
+    ) -> Result<InventoryPage> {
+        if search.len() > 256 || search.chars().any(char::is_control) {
+            return Err("invalid inventory search".into());
+        }
+        let prefix = search.trim().to_lowercase();
+        let exact = parse_recipient(&prefix).ok();
+        let mut q=QueryBuilder::<Postgres>::new("SELECT encode(g.recipient,'hex') AS recipient_hex,r.name,r.revision,r.active
+            FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision) WHERE TRUE");
+        if let Some(id) = exact {
+            q.push(" AND g.recipient=").push_bind(id.to_vec());
+        } else if !prefix.is_empty() {
+            let pattern = prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+                + "%";
+            q.push(" AND g.name_key LIKE ").push_bind(pattern);
+        }
+        if let Some(active) = active {
+            q.push(" AND r.active=").push_bind(active);
+        }
+        if let Some(digest) = &self.credential {
+            q.push(" AND EXISTS(SELECT FROM gwad.visible_recipients a WHERE a.recipient=g.recipient AND a.digest=")
+                .push_bind(digest.clone()).push(")");
+        }
+        if let Some(cursor) = after {
+            let (id, rev) = cursor.split_once('.').ok_or("invalid inventory cursor")?;
+            let recipient = parse_recipient(id)?;
+            let previous = self
+                .current_route(recipient)
+                .await?
+                .ok_or("invalid inventory cursor")?;
+            if rev.parse::<i64>()? != previous.revision
+                || active.is_some_and(|a| a != previous.active)
+                || exact.map_or_else(
+                    || {
+                        !previous
+                            .route
+                            .name
+                            .trim()
+                            .to_lowercase()
+                            .starts_with(&prefix)
+                    },
+                    |r| r != recipient,
+                )
+            {
+                return Err("inventory cursor changed; restart the search".into());
+            }
+            q.push(" AND (g.name_key,g.recipient)>(")
+                .push_bind(previous.route.name.trim().to_lowercase())
+                .push(",")
+                .push_bind(recipient.to_vec())
+                .push(")");
+        }
+        let rows = q
+            .push(" ORDER BY g.name_key,g.recipient LIMIT 51")
+            .build()
+            .fetch_all(&mut self.db)
+            .await?;
+        let more = rows.len() > 50;
+        let routes: Vec<_> = rows
+            .into_iter()
+            .take(50)
+            .map(|r| {
+                Ok(GatewaySummary {
+                    recipient: r.try_get("recipient_hex")?,
+                    name: r.try_get("name")?,
+                    revision: r.try_get("revision")?,
+                    active: r.try_get("active")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let next = routes
+            .last()
+            .filter(|_| more)
+            .map(|r| format!("{}.{}", r.recipient, r.revision));
+        Ok(InventoryPage {
+            gateways: routes,
+            next,
+        })
+    }
+
+    pub async fn inventory_history(
+        &mut self,
+        recipient: [u8; 9],
+        before: Option<i64>,
+    ) -> Result<HistoryPage> {
+        let rows=sqlx::query("SELECT r.revision,r.active,r.name,encode(r.peer_pin,'hex') AS pin,c.actor,c.reason,c.request_id,
+            to_char(c.applied_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS at
+            FROM gwad.gateways g JOIN gwad.gateway_revisions r ON r.gateway_id=g.id
+            JOIN gwad.inventory_receipts c ON c.request_id=r.request_id WHERE g.recipient=$1
+            AND ($2::bigint IS NULL OR r.revision<$2)
+            AND ($3::bytea IS NULL OR EXISTS(SELECT FROM gwad.visible_recipients a WHERE a.digest=$3 AND a.recipient=g.recipient))
+            ORDER BY r.revision DESC LIMIT 51").bind(recipient.as_slice()).bind(before).bind(self.credential.as_deref())
+            .fetch_all(&mut self.db).await?;
+        let more = rows.len() > 50;
+        let revisions: Vec<_> = rows
+            .into_iter()
+            .take(50)
+            .map(|r| {
+                Ok(HistoryEntry {
+                    revision: r.try_get("revision")?,
+                    active: r.try_get("active")?,
+                    name: r.try_get("name")?,
+                    pin: r.try_get("pin")?,
+                    actor: r.try_get("actor")?,
+                    reason: r.try_get("reason")?,
+                    receipt: r.try_get("request_id")?,
+                    at: r.try_get("at")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let next = revisions.last().filter(|_| more).map(|r| r.revision);
+        Ok(HistoryPage { revisions, next })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::{
+        collections::BTreeSet,
+        path::Path,
+        process::Command,
+        time::{Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    fn intent(serial: u32, label: &str) -> Intent {
+        Intent {
+            recipient: format!("0e494e5600{serial:08x}"),
+            route: Some(Route {
+                name: label.into(),
+                bundle: "fixture".into(),
+                wakeup: "127.0.0.1:41001".parse().unwrap(),
+                callback: "127.0.0.1:41002".parse().unwrap(),
+                pin: "ab".repeat(32),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn inventory_contract() -> Result<()> {
+        let Ok(url) = std::env::var("GWAD_TEST_DATABASE_URL") else {
+            let script =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gwad-postgres.py");
+            let result = Command::new("python3")
+                .arg(script)
+                .arg("--")
+                .arg(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "store::inventory::tests::inventory_contract",
+                    "--nocapture",
+                ])
+                .status()?;
+            assert!(result.success());
+            return Ok(());
+        };
+        let mut a = Store::connect(&url).await?;
+        let mut b = Store::connect(&url).await?;
+        a.init().await?;
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let start = ((nonce % 9000) * 10000) as u32;
+        let prefix = format!("Inventory-{nonce}");
+        let request = format!("review-{nonce}");
+        let one = intent(start, &format!("{prefix} West"));
+        let two = intent(start + 1, &format!("{prefix} East"));
+        let id = parse_recipient(&one.recipient)?;
+        let initial = vec![two.clone(), one.clone()];
+        let review = a.preview_inventory(&initial).await?;
+        assert!(a.current_route(id).await?.is_none());
+        assert!(
+            a.preview_inventory(&[one.clone(), one.clone()])
+                .await
+                .is_err()
+        );
+        let (x, y) = tokio::join!(
+            a.apply_inventory(&initial, &review, &request, "admit both gateways"),
+            b.apply_inventory(&initial, &review, &request, "admit both gateways")
+        );
+        let applied = x?;
+        assert_eq!(y?, applied);
+        assert_eq!(applied.changes.len(), 2);
+        assert_eq!(a.inventory_history(id, None).await?.revisions.len(), 1);
+        assert_eq!(a.current_route(id).await?.unwrap().revision, 1);
+        assert!(
+            a.apply_inventory(&initial, &review, &request, "different reason")
+                .await
+                .is_err()
+        );
+        let mut retire = one.clone();
+        retire.route = None;
+        let pending = a.preview_inventory(std::slice::from_ref(&retire)).await?;
+        // Insert a pending job after review to invalidate the count.
+        let gw_id: i64 = sqlx::query_scalar("SELECT id FROM gwad.gateways WHERE recipient=$1")
+            .bind(id.as_slice())
+            .fetch_one(&mut a.db)
+            .await?;
+        sqlx::query(
+            "INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,first_utc) VALUES ($1,1,$2,0)",
+        )
+        .bind(gw_id)
+        .bind([0xabu8; 32].as_slice())
+        .execute(&mut a.db)
+        .await?;
+        let change_key = format!("{request}-changed");
+        assert!(
+            a.apply_inventory(
+                std::slice::from_ref(&retire),
+                &pending,
+                &change_key,
+                "retire"
+            )
+            .await
+            .is_err()
+        );
+        assert!(a.inventory_receipt(&change_key).await?.is_none());
+        let pending = a.preview_inventory(std::slice::from_ref(&retire)).await?;
+        assert_eq!(pending.changes[0].pending, 1);
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(gw_id)
+            .execute(&mut b.db)
+            .await?;
+        assert!(
+            a.apply_inventory(
+                std::slice::from_ref(&retire),
+                &pending,
+                &change_key,
+                "retire"
+            )
+            .await
+            .is_err()
+        );
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(gw_id)
+            .execute(&mut b.db)
+            .await?;
+        let other_key = format!("{request}-competing");
+        let batch = vec![retire.clone()];
+        let (x, y) = tokio::join!(
+            a.apply_inventory(&batch, &pending, &change_key, "retire"),
+            b.apply_inventory(&batch, &pending, &other_key, "retire")
+        );
+        assert_ne!(
+            x.is_ok(),
+            y.is_ok(),
+            "exactly one transaction may change this base revision"
+        );
+        let retired = a.current_route(id).await?.unwrap();
+        assert!(!retired.active);
+        assert_eq!(retired.revision, 2);
+        assert_eq!(
+            a.apply_inventory(&initial, &review, &request, "admit both gateways")
+                .await?,
+            applied
+        );
+        assert_eq!(a.inventory_history(id, None).await?.revisions.len(), 2);
+
+        // A stale row invalidates a multi-recipient batch, including a previously unknown ID.
+        let new = intent(start + 2, &format!("{prefix} New"));
+        let mixed = vec![one.clone(), new.clone()];
+        let stale = a.preview_inventory(&mixed).await?;
+        let reactivate = a.preview_inventory(std::slice::from_ref(&one)).await?;
+        a.apply_inventory(
+            std::slice::from_ref(&one),
+            &reactivate,
+            &format!("{request}-reactivate"),
+            "replacement",
+        )
+        .await?;
+        assert!(
+            b.apply_inventory(&mixed, &stale, &format!("{request}-mixed"), "stale batch")
+                .await
+                .is_err()
+        );
+        assert!(
+            b.current_route(parse_recipient(&new.recipient)?)
+                .await?
+                .is_none()
+        );
+        let noop = a.preview_inventory(std::slice::from_ref(&one)).await?;
+        a.apply_inventory(
+            std::slice::from_ref(&one),
+            &noop,
+            &format!("{request}-noop"),
+            "checked",
+        )
+        .await?;
+        assert_eq!(a.inventory_history(id, None).await?.revisions.len(), 3);
+        assert_eq!(a.inventory_history(id, Some(3)).await?.revisions.len(), 2);
+
+        // Measure a real catalog with collisions in display names and a literal wildcard in the prefix.
+        let scale_name = format!("{prefix}-%_scale");
+        let fleet: Vec<_> = (0..10_000)
+            .map(|i| intent(start + i, &format!("{scale_name}-{:04}", i / 2)))
+            .collect();
+        let mut assigned = Vec::new();
+        for (index, chunk) in fleet.chunks(500).enumerate() {
+            let preview = a.preview_inventory(chunk).await?;
+            a.apply_inventory(
+                chunk,
+                &preview,
+                &format!("{request}-scale-{index}"),
+                "scale fixture",
+            )
+            .await?;
+            assigned.extend(
+                chunk
+                    .iter()
+                    .filter(|i| i.recipient != two.recipient)
+                    .map(|i| parse_recipient(&i.recipient).unwrap().to_vec()),
+            );
+        }
+        sqlx::query("ANALYZE gwad.gateways")
+            .execute(&mut a.db)
+            .await?;
+        sqlx::query("ANALYZE gwad.gateway_revisions")
+            .execute(&mut a.db)
+            .await?;
+        let key = a.grant(&request, false, Some(assigned)).await?;
+        let principal = Store::authenticate(&mut a.db, &key).await?.unwrap();
+        let mut assigned = b.acting_as(&principal);
+        let forbidden = parse_recipient(&two.recipient)?;
+        assert!(assigned.current_route(forbidden).await?.is_none());
+        assert!(
+            assigned
+                .inventory_history(forbidden, None)
+                .await?
+                .revisions
+                .is_empty()
+        );
+        assert!(
+            assigned
+                .inventory_page(&two.recipient, None, None)
+                .await?
+                .gateways
+                .is_empty()
+        );
+        assert!(
+            assigned
+                .inventory_page(&scale_name, None, Some(&format!("{}.2", two.recipient)))
+                .await
+                .is_err()
+        );
+
+        let started = Instant::now();
+        let mut after = None;
+        let mut actual = BTreeSet::new();
+        let mut pages = 0;
+        loop {
+            let page = assigned
+                .inventory_page(&scale_name, Some(true), after.as_deref())
+                .await?;
+            pages += 1;
+            assert!(page.gateways.len() <= 50);
+            for route in page.gateways {
+                assert!(actual.insert(route.recipient));
+            }
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(pages, 200);
+        let expected = fleet
+            .iter()
+            .filter(|i| i.recipient != two.recipient)
+            .map(|i| i.recipient.clone())
+            .collect();
+        assert_eq!(actual, expected);
+        // An already authenticated all-fleet request still uses its current grant.
+        let all_employee = format!("{request}-all");
+        let key = a.grant(&all_employee, false, None).await?;
+        let principal = Store::authenticate(&mut a.db, &key).await?.unwrap();
+        let mut all = Store::connect(&url).await?.acting_as(&principal);
+        assert!(all.current_route(forbidden).await?.is_some());
+        // A new issuance for the same employee cannot revive the old credential.
+        a.grant(&all_employee, true, None).await?;
+        assert!(all.current_route(forbidden).await?.is_none());
+        assert!(
+            all.inventory_page(&scale_name, None, None)
+                .await?
+                .gateways
+                .is_empty()
+        );
+        assert!(
+            all.inventory_history(forbidden, None)
+                .await?
+                .revisions
+                .is_empty()
+        );
+        let plan: Vec<String> = sqlx::query_scalar(
+            "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
+            SELECT g.recipient,r.name,r.revision FROM gwad.gateways g
+            JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
+            WHERE g.name_key LIKE $1 ORDER BY g.name_key,g.recipient LIMIT 51",
+        )
+        .bind(format!(
+            "{}-012%",
+            scale_name
+                .to_lowercase()
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        ))
+        .fetch_all(&mut a.db)
+        .await?;
+        assert!(
+            plan.iter().any(|l| l.contains("gateways_by_name")),
+            "{}",
+            plan.join("\n")
+        );
+        eprintln!(
+            "Scoped 10,000-recipient fixture: {pages} pages and {} assigned recipients in {:?}.\n{}",
+            actual.len(),
+            started.elapsed(),
+            plan.join("\n")
+        );
+        Ok(())
+    }
+}

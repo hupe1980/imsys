@@ -1,0 +1,27 @@
+{
+  "causationid": "0193a1b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b",
+  "correlationid": "0193a1b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b",
+  "data": {
+    "consumer": "imsys",
+    "done_at": "2026-11-30T09:31:12Z",
+    "erasure": "0193a1b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b",
+    "outcome": "anonymised",
+    "profile": "erasure@1",
+    "subject": {
+      "id": "DE0001234567890123456789012345678",
+      "kind": "metering-point"
+    }
+  },
+  "datacategory": "standard",
+  "dataclassification": "confidential",
+  "datacontenttype": "application/json",
+  "dataregulation": "GDPR",
+  "dataschema": "urn:open-utility-stack:erasure:1#/$defs/Confirmation",
+  "id": "erasure-confirmed-3",
+  "partitionkey": "DE0001234567890123456789012345678",
+  "source": "https://gwa.example/tenants/lab/imsys",
+  "specversion": "1.0",
+  "time": "2026-11-30T09:31:12Z",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "type": "de.imsys.erasure.confirmed"
+}
