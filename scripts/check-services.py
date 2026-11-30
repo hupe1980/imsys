@@ -522,10 +522,13 @@ def run(bins, work, stack):
     assert post(events_url, sender_key, erasure) == (202, {"outcome": "duplicate"})
     assert "ERASED readings and metering point removed" in command("get", recovering).stdout
     assert command("installation", "get", recipient).stdout == "INSTALLATION none\n"
-    confirmed = sink.wait(lambda e: e["type"] == "de.imsys.erasure.confirmed")
+    # A shared test database may still deliver other runs' events; pick this erasure's.
+    confirmed = sink.wait(lambda e: e["type"] == "de.imsys.erasure.confirmed"
+                          and e["data"]["erasure"] == erasure["id"])
     assert confirmed["data"]["erasure"] == confirmed["causationid"] == erasure["id"]
     assert confirmed["data"]["outcome"] == "anonymised" and confirmed["traceparent"] == erasure["traceparent"]
-    forwarded = sink.wait(lambda e: e["type"] == "de.imsys.metering-point.erased")
+    forwarded = sink.wait(lambda e: e["type"] == "de.imsys.metering-point.erased"
+                          and e["data"]["subject"]["id"] == metering_point)
     assert forwarded["data"]["subject"] == {"kind": "metering-point", "id": metering_point}
     assert forwarded["data"]["also_known_as"] == [{"kind": "unit", "id": unit}]
     # OPS-1: probes and counts on their own listener, without personal data.

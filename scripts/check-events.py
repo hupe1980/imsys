@@ -62,6 +62,28 @@ for path in sorted(DIR.glob("*.json")):
     closed(schema, path.name)
     schemas[schema["$id"]] = Draft202012Validator(schema, format_checker=FormatChecker())
 
+
+def decimal(coefficient, scale):
+    """`coefficient × 10^scale` written as gwad writes a reading, never rounded."""
+    sign, digits = ("-" if coefficient < 0 else ""), str(abs(coefficient))
+    if coefficient == 0 and scale >= 0:
+        return "0"
+    if scale >= 0:
+        return sign + digits + "0" * scale
+    places = -scale
+    if len(digits) > places:
+        return f"{sign}{digits[:-places]}.{digits[-places:]}"
+    return f"{sign}0.{'0' * (places - len(digits))}{digits}"
+
+
+# The store keeps any 128-bit coefficient at any 8-bit scale; the schema must take them all.
+value = json.loads((DIR / "de.imsys.gateway.read.completed.json").read_text())
+value = value["properties"]["readings"]["items"]["properties"]["value"]
+for coefficient in (-(2**127), 2**127 - 1, 0, -5):
+    for scale in (-128, -1, 0, 127):
+        if not Draft202012Validator(value).is_valid(decimal(coefficient, scale)):
+            fail(f"reading {coefficient}e{scale} does not fit the read.completed value schema")
+
 def check(event, name, example):
     for key in ["specversion", "id", "source", "type", "dataschema", "time", "partitionkey", "dataclassification", "data"]:
         if key not in event:
