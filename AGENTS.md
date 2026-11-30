@@ -1,0 +1,48 @@
+# AGENTS.md
+
+Instructions for every coding agent, and every person, working in this repository. `README.md` says what imsys is, and `site/content/guide/` is the guide. Neither is repeated here.
+
+## Ground rules
+
+- **The gateway core stays heap-free and I/O-free.** `smgw-core`, `smgw-sec`, `smgw-lmn` (acquisition), `mme` and `gwa-events` build for `thumbv7em-none-eabihf` without an allocator. Time, sockets and files are inputs.
+- **Values are exact.** A reading is `coefficient × 10^scale` and travels as an exact decimal; never round it or turn it into a float.
+- **A failed import or read changes nothing.** Imports are all-or-nothing; a desk transaction commits the state and its event together.
+- **Roles stay separate.** `services/` holds the product (`gwad`, on the `crates/gwa-service` kit, serving `desk/`); `tools/` holds the simulators and their shell. The meter simulator never links the gateway core, neither simulator links `gwad` or `gwa-service`, and the DLMS client and server features stay apart (`scripts/service_build.py` checks this).
+- **Hard cuts are fine.** imsys is unreleased: no compatibility shims, SQL schemas are edited in place, and a fresh database is initialized with `gwad init`.
+- **Never discard work you did not make.** Do not run `git checkout`, `restore`, `reset --hard`, `stash` or `clean` over changes you have not read.
+
+## Never touch without a person's explicit request
+
+- Wake-up signing and replay state: `crates/smgw/src/wakeup/`, `crates/smgw-sec`.
+- Callback pinning, TLS identities and the provisioning policy loader: `crates/gwa-core`, `services/gwad/src/commission.rs`.
+- Access control and grants: `services/gwad/src/store/access.rs`, `services/gwad/src/workforce/`.
+- Erasure and the inbound event checks: `services/gwad/src/events/`.
+- Keys, PKI fixtures and published test vectors.
+
+## Stack rules
+
+imsys is the metering point operator specialist of the open utility stack, and its conventions apply:
+
+- **D-018.** Published crates carry no envelope, delivery or daemon shell. `gwa-events` names types and schema URIs only; `gwad` builds every envelope.
+- **CE-1–CE-12** for every CloudEvent: the catalogue in `services/gwad/src/events.rs` sets `dataschema` and classification. Schemas under `site/static/contracts/events/v1/` are closed and versioned in the path.
+- **G2, G7, G8.** Consumers route by `dataschema`; personal data is classified `confidential`/GDPR; inbound events are accepted only with a configured sender's Standard Webhooks signature, and `erasure@1` is acted on.
+- **No AI in the BSI scope.** No MCP tools and no model on any control or metering path.
+
+## Build and test
+
+```sh
+just lint        # fmt, bare-metal checks, clippy, event and OpenAPI contracts, cargo deny, desk check
+just test        # workspace tests (PostgreSQL via GWAD_TEST_DATABASE_URL or a container), wake-up replay, services
+just services    # the three-process GWA, gateway and meter run
+GWAD_WRITE_EXAMPLES=1 cargo test -p gwad published_examples   # after changing an event payload
+uv run scripts/check-events.py
+cd desk && npm run gen                                      # after changing the OpenAPI document
+```
+
+Run the focused tests for what you changed, then `just lint` and `just test`. Do not create commits or branches unless asked.
+
+## Comments and docs
+
+- Comment the reason the code cannot state itself: a constraint, a regulation or a workaround.
+- Docs state the current truth. No history, no backlog.
+- `concepts/` (except `ROADMAP.md`) and `specs/` are local and gitignored, so tracked files never link into them.

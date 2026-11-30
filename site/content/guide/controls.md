@@ -1,14 +1,14 @@
 +++
 title = "EEBUS and relay controls"
 description = "Map IEC 61850 operations to EEBUS power limits or relay contacts, read independent feedback, and import FSCH tariff schedules."
-weight = 4
+weight = 5
 +++
 
 ## Bridge power limits and measurements
 
 Enable the bridge with `cargo add smgw-cls --features fnn-bridge`. Configure the IEC 61850 control reference, EEBUS destination and reference power. Limitation of Power Consumption (LPC) and Limitation of Power Production (LPP) use opposite signs. At 40% of 10 kW, an LPC consumption limit is +4,000 W. An LPP production limit is −4,000 W on the wire. Zero percent activates a zero-watt limit. Use the separately commissioned release control to deactivate it. [EEBUS LPP sign conventions, §2.8.1](https://www.eebus.org/wp-content/uploads/2023/04/EEBus_UC_TS_LimitationOfPowerProduction_V1.0.0_public.pdf)
 
-Use `LpcBridge::schedule` with a ready consumption guard. For LPP, `LppBridge::write` enqueues a SPINE write with signed watts on the commissioned connection. Match its message counter with the peer’s result. Read the peer’s limit descriptions and current limit list during commissioning. The driver owns authorization, heartbeats and retry policy. [LPC API](../../api/smgw_cls/bridge/struct.LpcBridge.html) · [LPP API](../../api/smgw_cls/bridge/struct.LppBridge.html)
+Construct a `PowerLimitBridge` with the commissioned direction. Call `schedule` with a ready Energy Guard for the same direction and device. Its receipt contains the requested magnitude. Drive the guard and its SPINE connection to observe the peer’s result. During commissioning the guard resolves one writable limit in watts. A later change to the peer’s descriptors or writable limits can suspend writes. [Power limit API](../../api/smgw_cls/bridge/struct.PowerLimitBridge.html)
 
 For readback, select **MGCP** for net active power at the grid connection point or **MPC** for an individual device. Import or consumption is positive. Export or production is negative. Commission each source against its authenticated peer, entity and watt descriptor. Recommission after a description change and call `disconnect` when the session closes. Read the signed watt value at `MMXU1$MX$TotW$mag$f`, its quality at `TotW$q`, and its source time at `TotW$t`. Configure the maximum sample age. Missing, invalid or expired data makes the watt value unavailable. This profile requires an absolute timestamp with an explicit time zone. [Readback API](../../api/smgw_cls/bridge/measurement/struct.PowerReadback.html) · [EEBUS use-case roles](https://www.eebus.org/certification-faq/)
 

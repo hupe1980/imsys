@@ -6,6 +6,4 @@ page_template = "topic.html"
 sort_by = "weight"
 +++
 
-## Choose a crate
-
-Use `smgw` for gateway metering and administrator wake-ups. Use `smgw-cls` for the CLS session engine, TLS simulator, and protocol adapters. Run the examples from the workspace root with Rust 1.90 or later.
+Start with the [gateway read walkthrough](services/) to run all three processes. For an employee deployment, use [workforce sign-in](workforce/). To connect other platforms, publish [events and erasure](events/) and submit reads through the [REST API](api/). For protocol integration, [verify gateway device information](device-info/) against the published WAN example.

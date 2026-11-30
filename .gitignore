@@ -24,7 +24,8 @@ rustc-ice-*.txt
 #.idea/
 
 # Local design and spec-driven development workspace.
-/concepts/
+/concepts/*
+!/concepts/ROADMAP.md
 /specs/
 /.specify/
 /.claude/
@@ -36,4 +37,9 @@ rustc-ice-*.txt
 /site/public/
 
 # Local feedback drafts for upstream maintainers.
-/FEEDBCK_*.md
+/FEEDBACK_*.md
+
+# Python service helpers
+__pycache__/
+/desk/node_modules/
+/desk/dist/

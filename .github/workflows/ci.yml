@@ -18,40 +18,123 @@ jobs:
         run: |
           minimum=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "smgw-cls") | .rust_version')
           rustup toolchain install "$minimum" --profile minimal
-          cargo "+$minimum" check --locked --workspace --all-features --all-targets
+          cargo "+$minimum" check --locked --workspace --exclude gwad --all-features --all-targets
+      - name: Check the GWA desk on its own minimum Rust version
+        run: |
+          minimum=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "gwad") | .rust_version')
+          rustup toolchain install "$minimum" --profile minimal
+          cargo "+$minimum" check --locked -p gwad --all-targets
+      - name: Check the event catalogue on its own minimum Rust version
+        run: |
+          minimum=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "gwa-events") | .rust_version')
+          rustup toolchain install "$minimum" --profile minimal
+          cargo "+$minimum" check --locked -p gwa-events
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  desk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: desk/.node-version
+          cache: npm
+          cache-dependency-path: desk/package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Refuse a high or critical advisory in what reaches the browser
+        run: npm audit --omit=dev --audit-level=high
+      - name: Generated API types, type check, lint, unit tests and build
+        run: npm run check
 
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: gwad
+          POSTGRES_PASSWORD: disposable
+        ports:
+          - 5432/tcp
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 3s --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - run: rustup component add clippy rustfmt
       - run: rustup target add thumbv7em-none-eabihf
-      - run: cargo check -p smgw --locked --target thumbv7em-none-eabihf
       - run: cargo fmt --all -- --check
-      - name: Check the allocation-free parser on bare metal
-        run: cargo check -p smgw --locked --target thumbv7em-none-eabihf --no-default-features --features wakeup
+      - name: Check the libraries and composed gateway on bare metal
+        run: |
+          cargo check --locked -p smgw-sec --target thumbv7em-none-eabihf
+          cargo check --locked -p smgw --features wakeup-verify --target thumbv7em-none-eabihf
+          cargo check --locked -p mme -p smgw-core --target thumbv7em-none-eabihf
+          cargo check --locked -p smgw-cls --target thumbv7em-none-eabihf
+          cargo check --locked -p smgw-lmn --no-default-features --features acquisition,sml,mbus --target thumbv7em-none-eabihf
+          cargo check --locked -p smgw --target thumbv7em-none-eabihf
+          cargo check --locked -p smgw --features cls,lmn --target thumbv7em-none-eabihf
+          cargo check --locked -p gwa-events --target thumbv7em-none-eabihf
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: desk/.node-version
+          cache: npm
+          cache-dependency-path: desk/package-lock.json
+      - name: Check the published event schemas and examples
+        run: uv run scripts/check-events.py
+      - name: Check the desk's OpenAPI document
+        run: uv run scripts/check-openapi.py
       - run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
       - run: cargo test --locked --workspace --all-features --all-targets
+        env:
+          GWAD_TEST_DATABASE_URL: postgres://postgres:disposable@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/gwad
       - run: cargo test --locked --workspace --all-features --doc
       - name: Run the metering examples
         run: |
-          for example in taf1 taf2 taf6 taf7 taf8 taf9 taf10 taf14 taf15; do
-            cargo run --locked -p smgw --example "$example"
+          for source in crates/smgw-core/examples/*.rs; do
+            cargo run --locked -p smgw-core --example "$(basename "$source" .rs)"
           done
+      - run: cargo run --locked -p smgw-lmn --features simulator --example dlms_backfill
       - run: cargo run --locked -p xtask -- gen-pki
       - run: cargo run --locked -p smgw-cls --features simulator --example mms_read
       - run: cargo run --locked -p smgw-cls --no-default-features --example relay_tariff
       - run: python3 scripts/check-wakeup-fixture.py
       - run: cargo run --locked -p smgw --features wakeup-verify --example wakeup_verify -- --fixture
       - run: python3 scripts/check-wakeup-replay.py
-      - run: cargo package --locked --all-features --workspace --exclude xtask
-      - name: Test the bridge and verifier from the packaged crate
+      - name: Run the three-service management and meter recovery checks
+        run: python3 scripts/check-services.py
+        env:
+          GWAD_TEST_DATABASE_URL: postgres://postgres:disposable@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/gwad
+      - name: Verify scoped fleet inventory and revision-bound dispatch
+        run: python3 scripts/run-consoles.py --fleet -- python3 scripts/check-fleet.py
+      - name: Exercise the employee and simulator consoles in Chromium
         run: |
-          package_dir=$(mktemp -d)
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "smgw-cls") | .version')
-          tar -xzf "target/package/smgw-cls-$version.crate" -C "$package_dir" --strip-components=1
-          cargo test --locked --manifest-path "$package_dir/Cargo.toml" --features fnn-bridge --test lpc_bridge --test relay_bridge
-          cargo run --locked --manifest-path "$package_dir/Cargo.toml" --features simulator,fsch-tariff --example mms_tariff -- target/test-pki
-          gateway_dir=$(mktemp -d)
-          tar -xzf "target/package/smgw-$version.crate" -C "$gateway_dir" --strip-components=1
-          cargo run --config "patch.crates-io.smgw-cls.path=\"$package_dir\"" --manifest-path "$gateway_dir/Cargo.toml" --features wakeup-store --example wakeup_verify -- --replay-db "$package_dir/replay.redb" --fixture
+          sudo apt-get update && sudo apt-get install -y apache2-utils
+          npm install --prefix "$RUNNER_TEMP/imsys-browser" --no-audit --no-fund --ignore-scripts playwright@1.62.1 @axe-core/playwright@4.14.1
+          "$RUNNER_TEMP/imsys-browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/imsys-browser/node_modules" python3 scripts/run-consoles.py --fleet -- node scripts/check-consoles.cjs
+          NODE_PATH="$RUNNER_TEMP/imsys-browser/node_modules" python3 scripts/check-workforce.py
+      - name: Install dependencies for the PKCS#11 handshake
+        run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc meson ninja-build libssl-dev pkg-config
+      - name: Get the OpenSSL PKCS#11 provider
+        uses: actions/checkout@v4
+        with:
+          repository: openssl-projects/pkcs11-provider
+          ref: b55b94344af87a058fd84d6e15390760a5585b1d # v1.3.0
+          path: target/token-tools/source
+          persist-credentials: false
+      - name: Exercise the gateway with a non-extractable token key
+        run: |
+          meson setup target/token-tools/build target/token-tools/source
+          meson compile -C target/token-tools/build pkcs11
+          SMGW_PKCS11_PROVIDER="$PWD/target/token-tools/build/src/pkcs11.so" python3 scripts/check-token.py
+      - name: Install the disposable MQTT broker and clients
+        run: sudo apt-get update && sudo apt-get install -y mosquitto mosquitto-clients
+      - name: Verify and exercise all release archives together
+        run: python3 scripts/check-packages.py

@@ -44,13 +44,14 @@
     </a>
     <nav class="mast-nav" aria-label="Main navigation">
       <a href="{{ prefix }}guide/"{% if not on_home and not page %} aria-current="page"{% endif %}>Guide</a>
-      <a href="{{ prefix }}api/smgw/index.html">Rust API</a>
+      <a href="{{ prefix }}api/smgw/index.html">Gateway API</a>
       <a href="{{ config.extra.repo | safe }}">GitHub</a>
     </nav>
   </div></header>
   <main id="main">{% block content %}{% endblock content %}</main>
   <footer class="foot"><div class="wrap foot-inner">
     <a href="{{ prefix }}">{{ config.title }}</a>
+    <a href="{{ config.extra.repo | safe }}/blob/main/concepts/ROADMAP.md">Roadmap</a>
     <span>MIT OR Apache-2.0</span>
   </div></footer>
 </body>

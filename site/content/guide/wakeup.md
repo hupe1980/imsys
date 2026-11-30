@@ -1,12 +1,12 @@
 +++
 title = "Gateway wake-up verification"
 description = "Inspect a gateway administrator’s datagram, verify its signature and freshness, and retain replay history across restarts."
-weight = 5
+weight = 6
 +++
 
 ## Verify a management wake-up
 
-For structural inspection, `smgw::wakeup::parse` returns borrowed, unverified fields. Enable `wakeup-verify` to check the gateway recipient, signature, algorithm, freshness and replay state. The bundled offline fixture supplies a trusted synthetic public key and fixed UTC time. [Decoder API](../../api/smgw/wakeup/index.html) · [Verifier API](../../api/smgw/wakeup/verify/struct.WakeUpVerifier.html)
+For structural inspection, `smgw_core::wakeup::parse` returns borrowed, unverified fields. Enable `wakeup-verify` to check the gateway recipient, signature, algorithm, freshness and replay state. The gateway accepts a commissioned `BrainpoolP256Verifier` from `smgw-sec`. The bundled offline fixture uses the OpenSSL implementation with a trusted synthetic public key and fixed UTC time. [Decoder API](../../api/smgw_core/wakeup/index.html) · [Verifier API](../../api/smgw/wakeup/verify/struct.WakeUpVerifier.html)
 
 ```sh
 cargo run --locked -p smgw --features wakeup-verify --example wakeup_verify -- --fixture

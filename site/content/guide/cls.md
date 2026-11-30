@@ -30,16 +30,18 @@ The gateway accepts one connection on the home area network (HAN) and opens a se
 
 The aEMT acts as the **MMS client** and the meter serves the read. The gateway terminates TLS on each leg and relays application bytes in both directions. Each side verifies its immediate peer's certificate chain and configured leaf fingerprint. The two gateway identities have distinct keys. The fixture selects TLS 1.2, `ECDHE-ECDSA-AES128-GCM-SHA256` and `brainpoolP256r1`. Hardware interoperability requires a separate test against the intended gateway. [BSI operating processes, §3.13.3](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_Betriebsprozesse_v2_0.pdf?__blob=publicationFile&v=2)
 
-**Renew fixtures** by generating a fresh directory and passing it to the simulator. Each set has two independent roots and intermediate issuers, four endpoint key pairs and a seven-day validity period. Inspect `manifest.tsv` for the roles, leaf fingerprints, trust-anchor paths and reference time. The generator refuses to replace an existing directory.
+**Renew fixtures** by generating a fresh directory and passing it to the simulator. The CLS fixture uses four endpoint identities across two trust domains, HAN and WAN. The same generator provisions a third trust domain for gateway management. All fixture certificates have a seven-day validity period. Inspect `manifest.tsv` for the roles, leaf fingerprints, trust-anchor paths and reference time. The generator refuses to replace an existing directory.
 
 ```sh
 cargo run --locked -p xtask -- gen-pki target/renewed-pki
 cargo run --locked -p smgw-cls --features simulator --example mms_read -- target/renewed-pki
 ```
 
+To repeat the same read with a token-generated HAN gateway key, use the PKCS#11 walkthrough. [Security providers and token keys](../security/)
+
 ## Drive a session
 
-Use `engine::Session` when your application owns the sockets and clock. The core builds with `default-features = false` and tracks one connection without allocating. [Session API](../../api/smgw_cls/engine/struct.Session.html)
+Use `engine::Session` when your application owns the sockets and clock. The default `smgw-cls` build tracks one connection without an allocator or operating system. [Session API](../../api/smgw_cls/engine/struct.Session.html)
 
 1. Call `start(now)`. Execute the returned `Connect` action and keep its generation with that transport.
 2. After peer verification and route authorization succeed, call `connected(generation, now)`. A timely `Ready` action permits application traffic. Report failure with `failed` and make authentication or configuration failures permanent.

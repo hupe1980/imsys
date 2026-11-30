@@ -1,5 +1,5 @@
 +++
-title = "Smart meter gateway simulation in Rust"
-description = "Explore TAF electricity metering, read an IEC 61850 meter over mutual TLS, and test EEBUS controls with the smgw and smgw-cls Rust libraries."
+title = "Smart meter gateway administration in Rust"
+description = "Run a PostgreSQL-backed gateway read against a simulated smart meter gateway and electricity meter."
 template = "index.html"
 +++

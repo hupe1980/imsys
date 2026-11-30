@@ -1,10 +1,10 @@
-base_url = "https://hupe1980.github.io/smgw"
-title = "smgw"
-description = "Simulate smart meter gateways in Rust. Model electricity demand and meter histories, read IEC 61850 devices over TLS, and bridge EEBUS power limits."
+base_url = "https://hupe1980.github.io/imsys"
+title = "imsys"
+description = "Smart meter gateway administration and meter simulation in Rust"
 default_language = "en"
 generate_sitemap = true
 generate_robots_txt = true
 minify_html = true
 
 [extra]
-repo = "https://github.com/hupe1980/smgw"
+repo = "https://github.com/hupe1980/imsys"
