@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+/* The imsys palette: a deep teal rail, a lime mark, calm status colours. The
+   dark scheme swaps the variables, so every utility follows. */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Instrument Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --color-rail: #112e32;
+  --color-rail-ink: #ffffff;
+  --color-lime: #c6ef96;
+  --color-canvas: #f4f6f4;
+  --color-panel: #ffffff;
+  --color-ink: #142e33;
+  --color-muted: #526a70;
+  --color-line: #d2ddda;
+  --color-field: #a9bbb5;
+  --color-accent: #006552;
+  --color-accent-strong: #004e40;
+  --color-accent-soft: #eff6f2;
+  --color-on-accent: #ffffff;
+  --color-focus: #007eb8;
+  --color-danger-soft: #fce5de;
+  --color-danger: #883720;
+  --color-warn-soft: #fff1d0;
+  --color-warn: #74520c;
+  --color-ok-soft: #e0f1d9;
+  --color-ok: #285b35;
+  --color-info-soft: #deeff4;
+  --color-info: #245765;
+  --color-quiet-soft: #eae8f5;
+  --color-quiet: #534774;
+  --color-neutral-soft: #e5eced;
+  --color-neutral: #385459;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-rail: #08191b;
+    --color-canvas: #0d1d20;
+    --color-panel: #132a2e;
+    --color-ink: #e4eeeb;
+    --color-muted: #9fb6b1;
+    --color-line: #26444a;
+    --color-field: #46666b;
+    --color-accent: #6fd8b6;
+    --color-accent-strong: #9be8cd;
+    --color-accent-soft: #173a38;
+    --color-on-accent: #062520;
+    --color-focus: #6cc7ff;
+    --color-danger-soft: #4a2219;
+    --color-danger: #ffb8a3;
+    --color-warn-soft: #463613;
+    --color-warn: #f6d48a;
+    --color-ok-soft: #1d3d24;
+    --color-ok: #a8e0b1;
+    --color-info-soft: #163844;
+    --color-info: #9fd8e8;
+    --color-quiet-soft: #2c2a45;
+    --color-quiet: #cbc3f0;
+    --color-neutral-soft: #213a3e;
+    --color-neutral: #c2d4d6;
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: light dark;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+    font-size: 16px;
+    line-height: 1.55;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-display;
+    letter-spacing: -0.035em;
+    line-height: 1.1;
+  }
+  a {
+    @apply text-accent underline-offset-4 hover:underline;
+  }
+  code {
+    @apply font-mono text-[0.85em] break-all;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-focus);
+    outline-offset: 3px;
+  }
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+}

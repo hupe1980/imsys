@@ -1,0 +1,28 @@
+# GWA desk
+
+The desk dispatchers and viewers use every shift: the read queue, new reads, dispatch with a live receipt, exact meter records, revision review and the gateway directory. React 19 and strict TypeScript, styled with Tailwind CSS 4, with React Aria Components for controls and TanStack Query for server state. `gwad ui --desk desk/dist` serves it.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="../site/static/img/desk-queue-dark.webp"><img src="../site/static/img/desk-queue-light.webp" alt="The read queue" width="1280"></picture>
+
+## Run it
+
+Node comes from `.node-version` (26). `npm ci` runs no install script (`.npmrc`).
+
+```sh
+just desk          # npm ci and build desk/dist
+just desk-dev      # hot reload on :5173, proxied to a desk on 127.0.0.1:8080 (GWAD_URL overrides)
+just desk-check    # generated API types current, tsc, Biome, Vitest, build; part of `just lint`
+just screenshots   # site/static/img/desk-*.webp from the lab, in light and dark
+```
+
+For `desk-dev`, start a desk with `gwad ui 127.0.0.1:8080` (no `--desk` needed) and open the Vite address with `#access=` and the credential from `gwad grant`.
+
+## Rules
+
+- **The contract is generated.** `src/api/schema.d.ts` comes from `site/static/contracts/api/v1/openapi.json` with `npm run gen`. Never edit it; `npm run check` fails when it is stale. Every call goes through `src/api/client.ts`.
+- **The desk decides nothing.** Permissions, states and results come from `gwad`; the desk shows them and hides write controls from viewers, but the API enforces them.
+- **Readings stay exact.** Only `src/format.ts` turns a reading or an instant into text, from the coefficient and scale as integers, in UTC.
+- **API text is text.** Render it as React children only; Biome refuses `dangerouslySetInnerHTML`, and the CSP allows no inline script.
+- **Routes keep their shape.** Views are hash routes (`#queue?…`, `#job/7`, `#job/7/dispatches/1`, `#new`, `#routes`, `#gateway/…`), because the organization sign-in validates its return target against that grammar.
+- **The tab forgets.** The credential and read drafts live in session storage only and are removed, with every cached answer, on sign-out and on a 401.
+- **Labels are the test's handles.** `scripts/check-consoles.cjs` and `scripts/check-workforce.cjs` find controls by role and text, and scan every view with axe in both colour schemes. Change a label there too.
