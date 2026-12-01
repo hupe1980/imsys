@@ -3,7 +3,7 @@ members = ["crates/mme", "crates/smgw", "crates/smgw-cls", "crates/gwa-core", "c
 resolver = "3"
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 authors = ["hupe1980"]
 edition = "2024"
 rust-version = "1.90"
@@ -18,15 +18,15 @@ sim-console = { path = "tools/sim-console" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
-mme = { path = "crates/mme", version = "0.6.0" }
-smgw = { path = "crates/smgw", version = "0.6.0", default-features = false }
-gwa-core = { path = "crates/gwa-core", version = "0.6.0" }
-gwa-events = { path = "crates/gwa-events", version = "0.6.0" }
+mme = { path = "crates/mme", version = "0.7.0" }
+smgw = { path = "crates/smgw", version = "0.7.0", default-features = false }
+gwa-core = { path = "crates/gwa-core", version = "0.7.0" }
+gwa-events = { path = "crates/gwa-events", version = "0.7.0" }
 standardwebhooks = "1.3"
-smgw-cls = { path = "crates/smgw-cls", version = "0.6.0", default-features = false }
-smgw-core = { path = "crates/smgw-core", version = "0.6.0", default-features = false }
-smgw-lmn = { path = "crates/smgw-lmn", version = "0.6.0", default-features = false }
-smgw-sec = { path = "crates/smgw-sec", version = "0.6.0", default-features = false }
+smgw-cls = { path = "crates/smgw-cls", version = "0.7.0", default-features = false }
+smgw-core = { path = "crates/smgw-core", version = "0.7.0", default-features = false }
+smgw-lmn = { path = "crates/smgw-lmn", version = "0.7.0", default-features = false }
+smgw-sec = { path = "crates/smgw-sec", version = "0.7.0", default-features = false }
 openssl = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["net", "time", "io-util", "macros", "rt-multi-thread"] }

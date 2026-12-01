@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- **Breaking:** `smgw-lmn` requires mbus-kit 0.4, which it re-exports as `smgw_lmn::mbus::protocol`. The OMS import behaves as before.
+- `gwad` names the erased installation's gateway in `erasure@1`'s `also_known_as` as `{kind: device, id: <recipient>}`, beside its units.
+- The stack's commands: `just doctor`, `demo`, `demo-down`, `dev`, `db-up`, `db-down`, `examples` and `ci`. The authenticated MMS read is now `just mms`; `just check` is gone (use `just ci`).
+- Moved `desk/` to `web/desk/`, the published OpenAPI and event schemas from `site/static/contracts/` to `schemas/` (their URLs are unchanged), and `scripts/` into `xtask/`.
+
 ## 0.6.0
 
 The workspace becomes imsys, a smart meter gateway administrator: six new crates, the `gwad` desk and two simulators.

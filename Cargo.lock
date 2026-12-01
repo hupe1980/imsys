@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "gwa-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "smgw",
  "smgw-sec",
@@ -1062,11 +1062,11 @@ dependencies = [
 
 [[package]]
 name = "gwa-events"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "gwa-service"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "serde_json",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "gwad"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -1796,11 +1796,11 @@ dependencies = [
 
 [[package]]
 name = "mme"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "mme-sim"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "mme",
@@ -2985,7 +2985,7 @@ dependencies = [
 
 [[package]]
 name = "sim-console"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -3027,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "smgw"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "httparse",
  "openssl",
@@ -3043,7 +3043,7 @@ dependencies = [
 
 [[package]]
 name = "smgw-cls"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cls-eedi",
  "eebus",
@@ -3056,11 +3056,11 @@ dependencies = [
 
 [[package]]
 name = "smgw-core"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "smgw-lmn"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "dlms-cosem-kit",
  "mbus-kit",
@@ -3071,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "smgw-sec"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "openssl",
  "tokio",
@@ -3080,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "smgw-sim"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "serde",
@@ -4053,7 +4053,7 @@ checksum = "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52"
 
 [[package]]
 name = "xtask"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "gwa-core",
  "openssl",
