@@ -54,7 +54,7 @@ Put `playwright` and `@axe-core/playwright` on `NODE_PATH`. The check covers the
 
 ## Work on the desk
 
-The desk is a React and TypeScript application in `desk/`, typed by the published OpenAPI document. Node 26 builds it; `cargo build` never needs Node.
+The desk is a React and TypeScript application in `web/desk/`, typed by the published OpenAPI document. Node 26 builds it; `cargo build` never needs Node.
 
 ```sh
 gwad ui 127.0.0.1:8080          # a desk serving only the API
@@ -63,7 +63,7 @@ just desk-check                 # generated types, tsc, Biome, Vitest, build
 just screenshots                # refresh site/static/img/desk-*.webp
 ```
 
-After changing the OpenAPI document, run `npm run gen` in `desk/` and commit `src/api/schema.d.ts`; `just lint` fails while it is stale. The simulators keep a dependency-free page of their own in `tools/sim-console`. [Desk rules](https://github.com/hupe1980/imsys/blob/main/desk/README.md)
+After changing the OpenAPI document, run `npm run gen` in `web/desk/` and commit `src/api/schema.d.ts`; `just lint` fails while it is stale. The simulators keep a dependency-free page of their own in `tools/sim-console`. [Desk rules](https://github.com/hupe1980/imsys/blob/main/web/desk/README.md)
 
 ## Build the documentation
 

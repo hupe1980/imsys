@@ -44,7 +44,7 @@ const HELP: &str = "Usage:
 
 Set GWAD_DATABASE_URL and initialize a fresh database with gwad init.
 The desk serves its REST API under /api/v1 (OpenAPI at /api/v1/openapi.json).
---desk serves the built desk (desk/dist, `just desk`); without it the desk is API-only.
+--desk serves the built desk (web/desk/dist, `just desk`); without it the desk is API-only.
 --ops-listen serves /livez, /readyz and /metrics; they carry counts only.
 Set GWAD_PROVISIONING to the trusted local policy when commissioning or dispatching.
 Preview the manifest before applying it. The receipt records the reviewed changes.

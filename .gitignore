@@ -40,5 +40,5 @@ rustc-ice-*.txt
 
 # Python service helpers
 __pycache__/
-/desk/node_modules/
-/desk/dist/
+/web/desk/node_modules/
+/web/desk/dist/

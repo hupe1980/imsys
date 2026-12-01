@@ -32,7 +32,7 @@ Run `python3 scripts/run-consoles.py --fleet`. In **Gateway directory**, open **
 
 If a callback is interrupted, the detail view shows the receipt and its next eligible time. Use the receipt-state filter to find a stopped read. Review the reason before dispatching again. A changed revision requires a successor. Closing the browser leaves an accepted read running.
 
-For an organization deployment, follow the [workforce sign-in guide](../workforce/). For a local GWA console, run `gwad grant alex dispatcher RECIPIENT` or `gwad grant sam viewer --all` against the initialized database. Give the printed credential to its employee privately. Use it on the sign-in screen at the URL printed by `gwad ui ADDR --desk desk/dist`, after building the desk with `just desk`. Credentials expire after eight hours. Rerun the grant to rotate access or use `gwad revoke alex` to end it.
+For an organization deployment, follow the [workforce sign-in guide](../workforce/). For a local GWA console, run `gwad grant alex dispatcher RECIPIENT` or `gwad grant sam viewer --all` against the initialized database. Give the printed credential to its employee privately. Use it on the sign-in screen at the URL printed by `gwad ui ADDR --desk web/desk/dist`, after building the desk with `just desk`. Credentials expire after eight hours. Rerun the grant to rotate access or use `gwad revoke alex` to end it.
 
 ## Run the complete exchange
 

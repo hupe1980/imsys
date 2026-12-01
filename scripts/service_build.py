@@ -44,8 +44,8 @@ def build():
 
 
 def build_desk():
-    """Build desk/dist with the locked packages and return its path."""
-    desk = ROOT / "desk"
+    """Build web/desk/dist with the locked packages and return its path."""
+    desk = ROOT / "web" / "desk"
     if not (desk / "node_modules").is_dir():
         subprocess.run(["npm", "ci", "--ignore-scripts"], cwd=desk, check=True)
     subprocess.run(["npm", "run", "build", "--", "--logLevel", "warn"], cwd=desk, check=True)

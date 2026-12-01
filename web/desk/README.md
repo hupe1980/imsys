@@ -1,6 +1,6 @@
 # GWA desk
 
-The desk dispatchers and viewers use every shift: the read queue, new reads, dispatch with a live receipt, exact meter records, revision review and the gateway directory. React 19 and strict TypeScript, styled with Tailwind CSS 4, with React Aria Components for controls and TanStack Query for server state. `gwad ui --desk desk/dist` serves it.
+The desk dispatchers and viewers use every shift: the read queue, new reads, dispatch with a live receipt, exact meter records, revision review and the gateway directory. React 19 and strict TypeScript, styled with Tailwind CSS 4, with React Aria Components for controls and TanStack Query for server state. `gwad ui --desk web/desk/dist` serves it.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../site/static/img/desk-queue-dark.webp"><img src="../site/static/img/desk-queue-light.webp" alt="The read queue" width="1280"></picture>
 
@@ -9,7 +9,7 @@ The desk dispatchers and viewers use every shift: the read queue, new reads, dis
 Node comes from `.node-version` (26). `npm ci` runs no install script (`.npmrc`).
 
 ```sh
-just desk          # npm ci and build desk/dist
+just desk          # npm ci and build web/desk/dist
 just desk-dev      # hot reload on :5173, proxied to a desk on 127.0.0.1:8080 (GWAD_URL overrides)
 just desk-check    # generated API types current, tsc, Biome, Vitest, build; part of `just lint`
 just screenshots   # site/static/img/desk-*.webp from the lab, in light and dark

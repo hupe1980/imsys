@@ -24,17 +24,17 @@ test:
     python3 scripts/check-wakeup-replay.py
     python3 scripts/check-services.py
 
-# Build the GWA desk into desk/dist for `gwad ui --desk desk/dist`.
+# Build the GWA desk into web/desk/dist for `gwad ui --desk web/desk/dist`.
 desk:
-    cd desk && npm ci --ignore-scripts && npm run build
+    cd web/desk && npm ci --ignore-scripts && npm run build
 
 # Check the desk: generated API types current, types, lint, unit tests and build.
 desk-check:
-    cd desk && ([ -d node_modules ] || npm ci --ignore-scripts) && npm run check
+    cd web/desk && ([ -d node_modules ] || npm ci --ignore-scripts) && npm run check
 
 # Run the desk with hot reload against a desk on 127.0.0.1:8080 (GWAD_URL overrides).
 desk-dev:
-    cd desk && ([ -d node_modules ] || npm ci --ignore-scripts) && npm run dev
+    cd web/desk && ([ -d node_modules ] || npm ci --ignore-scripts) && npm run dev
 
 # Regenerate the desk screenshots in site/static/img (Playwright and cwebp needed).
 screenshots:

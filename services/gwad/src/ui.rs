@@ -70,7 +70,7 @@ fn api(access: DeskAccess, callbacks: BoundCallbacks, ops: Option<Arc<Ops>>) -> 
 /// `gwad ui` options.
 pub struct Options {
     pub address: SocketAddr,
-    /// The built desk (`desk/dist`); without it the desk serves the API only.
+    /// The built desk (`web/desk/dist`); without it the desk serves the API only.
     pub desk: Option<PathBuf>,
     pub ops: Option<SocketAddr>,
 }

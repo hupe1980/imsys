@@ -10,7 +10,7 @@ cat review.json
 gwad inventory apply review.json install-01 --reason "Commission lab meters"
 gwad inventory receipt install-01
 just desk
-gwad ui 127.0.0.1:0 --desk desk/dist
+gwad ui 127.0.0.1:0 --desk web/desk/dist
 ```
 
 `--desk` serves the built [desk](../../desk/) from that directory; without it the desk serves only the REST API. The files are read once at start, so rebuild and restart to update the desk.

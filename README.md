@@ -9,7 +9,7 @@
 | Part | Role |
 | --- | --- |
 | [gwad](services/gwad/) | The administrator: send a signed wake-up, collect a meter profile over the gateway’s authenticated callback, and serve the REST API and the desk. |
-| [desk](desk/) | The GWA desk in React and TypeScript, typed by the published OpenAPI document. |
+| [desk](web/desk/) | The GWA desk in React and TypeScript, typed by the published OpenAPI document. |
 | [gwa-service](crates/gwa-service/) | The HTTP shell `gwad` is built on: problem details, the request guard, security headers and the desk's files. |
 | [smgw-sim](tools/smgw-sim/) | Tool: simulate the gateway, verify wake-ups and read its commissioned DLMS or SML meter. |
 | [mme-sim](tools/mme-sim/) | Tool: simulate a German *moderne Messeinrichtung* (mME) with a cumulative energy register and local consumption history, over DLMS/COSEM or SML. |
@@ -24,7 +24,7 @@ python3 scripts/run-consoles.py
 
 Open the three private URLs printed in the terminal. Advance the register in **mME**, pause reception or inspect events in **SMGW**, and dispatch the pending read in **GWA**. You can close the tab after acceptance and reopen the read from the queue to inspect its receipt and readings. Ctrl-C removes the session and its database.
 
-The desk adapts to a phone and follows the system's light or dark scheme. `just desk-dev` runs it with hot reload against a desk on `127.0.0.1:8080`. [Desk development](desk/README.md)
+The desk adapts to a phone and follows the system's light or dark scheme. `just desk-dev` runs it with hot reload against a desk on `127.0.0.1:8080`. [Desk development](web/desk/README.md)
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-queue-dark.webp"><img src="site/static/img/desk-queue-light.webp" alt="The read queue with status tabs, a recipient lookup and two reads of the demo gateway" width="1280"></picture>
 

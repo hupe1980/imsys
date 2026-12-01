@@ -10,7 +10,7 @@ A useful report names the commit or version, the component (a crate, `gwad`, the
 
 ## In scope
 
-- The crates, `gwad` under `services/`, the desk under `desk/`, the simulators under `tools/` and the scripts that build or check them.
+- The crates, `gwad` under `services/`, the desk under `web/desk/`, the simulators under `tools/` and the scripts that build or check them.
 - Anything that lets a party read or change another household's readings, dispatch a read without a current grant, bypass the signed wake-up or callback pinning, act on an unsigned event, or keep personal data after an erasure.
 - The published site, where it misstates a security property of the code.
 
