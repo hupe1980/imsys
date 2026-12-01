@@ -317,7 +317,7 @@ fn bad(status: StatusCode) -> impl Fn(&Reply) -> bool {
 #[tokio::test]
 async fn postgres_events() -> crate::Result<()> {
     let Ok(url) = env::var("GWAD_TEST_DATABASE_URL") else {
-        let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/gwad-postgres.py");
+        let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/gwad-postgres.py");
         let status = Command::new("python3")
             .arg(wrapper)
             .arg("--")

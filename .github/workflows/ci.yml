@@ -87,9 +87,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/desk/package-lock.json
       - name: Check the published event schemas and examples
-        run: uv run scripts/check-events.py
+        run: uv run xtask/check-events.py
       - name: Check the desk's OpenAPI document
-        run: uv run scripts/check-openapi.py
+        run: uv run xtask/check-openapi.py
       - run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
       - run: cargo test --locked --workspace --all-features --all-targets
         env:
@@ -104,22 +104,22 @@ jobs:
       - run: cargo run --locked -p xtask -- gen-pki
       - run: cargo run --locked -p smgw-cls --features simulator --example mms_read
       - run: cargo run --locked -p smgw-cls --no-default-features --example relay_tariff
-      - run: python3 scripts/check-wakeup-fixture.py
+      - run: python3 xtask/check-wakeup-fixture.py
       - run: cargo run --locked -p smgw --features wakeup-verify --example wakeup_verify -- --fixture
-      - run: python3 scripts/check-wakeup-replay.py
+      - run: python3 xtask/check-wakeup-replay.py
       - name: Run the three-service management and meter recovery checks
-        run: python3 scripts/check-services.py
+        run: python3 xtask/check-services.py
         env:
           GWAD_TEST_DATABASE_URL: postgres://postgres:disposable@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/gwad
       - name: Verify scoped fleet inventory and revision-bound dispatch
-        run: python3 scripts/run-consoles.py --fleet -- python3 scripts/check-fleet.py
+        run: python3 xtask/run-consoles.py --fleet -- python3 xtask/check-fleet.py
       - name: Exercise the employee and simulator consoles in Chromium
         run: |
           sudo apt-get update && sudo apt-get install -y apache2-utils
           npm install --prefix "$RUNNER_TEMP/imsys-browser" --no-audit --no-fund --ignore-scripts playwright@1.62.1 @axe-core/playwright@4.14.1
           "$RUNNER_TEMP/imsys-browser/node_modules/.bin/playwright" install --with-deps chromium
-          NODE_PATH="$RUNNER_TEMP/imsys-browser/node_modules" python3 scripts/run-consoles.py --fleet -- node scripts/check-consoles.cjs
-          NODE_PATH="$RUNNER_TEMP/imsys-browser/node_modules" python3 scripts/check-workforce.py
+          NODE_PATH="$RUNNER_TEMP/imsys-browser/node_modules" python3 xtask/run-consoles.py --fleet -- node xtask/check-consoles.cjs
+          NODE_PATH="$RUNNER_TEMP/imsys-browser/node_modules" python3 xtask/check-workforce.py
       - name: Install dependencies for the PKCS#11 handshake
         run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc meson ninja-build libssl-dev pkg-config
       - name: Get the OpenSSL PKCS#11 provider
@@ -133,7 +133,7 @@ jobs:
         run: |
           meson setup target/token-tools/build target/token-tools/source
           meson compile -C target/token-tools/build pkcs11
-          SMGW_PKCS11_PROVIDER="$PWD/target/token-tools/build/src/pkcs11.so" python3 scripts/check-token.py
+          SMGW_PKCS11_PROVIDER="$PWD/target/token-tools/build/src/pkcs11.so" python3 xtask/check-token.py
       - name: Install the disposable MQTT broker and clients
         run: |
           sudo apt-get update && sudo apt-get install -y mosquitto mosquitto-clients
@@ -144,4 +144,4 @@ jobs:
             sudo apparmor_parser -R /etc/apparmor.d/mosquitto
           fi
       - name: Verify and exercise all release archives together
-        run: python3 scripts/check-packages.py
+        run: python3 xtask/check-packages.py

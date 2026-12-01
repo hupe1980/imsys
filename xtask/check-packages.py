@@ -135,7 +135,7 @@ def exercise_archives(workspace):
     cargo("run", "smgw-cls", "--features", "simulator,fsch-tariff", "--example",
           "mms_tariff", "--", pki)
     cargo("build", "smgw-cls", "--features", "eedi", "--example", "eedi_control")
-    subprocess.run([sys.executable, ROOT / "scripts/run-eedi.py", "--", "cargo", "run",
+    subprocess.run([sys.executable, ROOT / "xtask/run-eedi.py", "--", "cargo", "run",
                     "--offline", "--locked", "-p", "smgw-cls", "--features", "eedi", "--example",
                     "eedi_control", "--", pki], cwd=workspace, check=True)
     cargo("test", "smgw", "--features", "management", "--lib")

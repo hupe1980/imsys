@@ -4,7 +4,7 @@
 # ///
 """Check the desk's published OpenAPI document (034).
 
-    uv run scripts/check-openapi.py
+    uv run xtask/check-openapi.py
 
 The document must validate as OpenAPI 3.1. Every operation needs an
 `operationId`. Read operations declare `x-mcp {tool, level: read}`; writes,

@@ -447,7 +447,7 @@ def run():
             else:
                 raise RuntimeError("Workforce desk did not become ready")
             request = probes(origin, work, local)
-            subprocess.run(["node", ROOT / "scripts/check-workforce.cjs"], check=True)
+            subprocess.run(["node", ROOT / "xtask/check-workforce.cjs"], check=True)
             # The provider disappears after login starts. Exercise the back-channel timeout
             # with genuine locally issued state and its matching browser binding.
             _, reply, _ = request(

@@ -4,8 +4,8 @@
 # ///
 """Check the published event schemas and examples (033).
 
-    uv run scripts/check-events.py                 # schemas and published examples
-    uv run scripts/check-events.py captured.json   # also a JSON array of received events
+    uv run xtask/check-events.py                 # schemas and published examples
+    uv run xtask/check-events.py captured.json   # also a JSON array of received events
 
 Every schema under schemas/events/v1 must be valid draft 2020-12,
 closed (`additionalProperties: false` on every object), and carry its own URL as

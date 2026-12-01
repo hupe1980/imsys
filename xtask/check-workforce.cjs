@@ -1,4 +1,4 @@
-// Run through scripts/check-workforce.py with its disposable TLS proxy, Dex and PostgreSQL.
+// Run through xtask/check-workforce.py with its disposable TLS proxy, Dex and PostgreSQL.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");

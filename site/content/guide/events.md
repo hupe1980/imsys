@@ -66,4 +66,4 @@ Bind the inbound listener to loopback and put your gateway or mesh in front of i
 
 ## Check your consumer
 
-`uv run scripts/check-events.py captured.json` validates a JSON array of the events you received against their schemas, and the `erasure@1` ones against the umbrella profile.
+`uv run xtask/check-events.py captured.json` validates a JSON array of the events you received against their schemas, and the `erasure@1` ones against the umbrella profile.

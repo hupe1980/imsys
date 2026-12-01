@@ -11,7 +11,7 @@ weight = 9
 From the repository root with Docker and Node 26 available, launch a disposable PostgreSQL database and the three services. The script builds the desk first.
 
 ```sh
-python3 scripts/run-consoles.py
+python3 xtask/run-consoles.py
 ```
 
 Open each private URL printed in the terminal. The fixture contains sixteen simulated quarter-hours, one completed read and one pending read.
@@ -28,7 +28,7 @@ The meter clock starts at 1970-01-01 00:00 UTC. Each service authorizes its own 
 
 ## Operate a fleet
 
-Run `python3 scripts/run-consoles.py --fleet`. In **Gateway directory**, open **Demo gateway** and **Workshop gateway** to queue reads against two independently commissioned meters. Both gateways call the same GWA listener. Read details identify the employee who requested the read and who dispatched each attempt. If the revision changes, select **Review replacement revision**, check the target and reason, then **Queue successor read**.
+Run `python3 xtask/run-consoles.py --fleet`. In **Gateway directory**, open **Demo gateway** and **Workshop gateway** to queue reads against two independently commissioned meters. Both gateways call the same GWA listener. Read details identify the employee who requested the read and who dispatched each attempt. If the revision changes, select **Review replacement revision**, check the target and reason, then **Queue successor read**.
 
 If a callback is interrupted, the detail view shows the receipt and its next eligible time. Use the receipt-state filter to find a stopped read. Review the reason before dispatching again. A changed revision requires a successor. Closing the browser leaves an accepted read running.
 
@@ -39,7 +39,7 @@ For an organization deployment, follow the [workforce sign-in guide](../workforc
 From the workspace root, use Python 3, Rust 1.90 or later, OpenSSL development libraries with Brainpool support, and Docker for the disposable PostgreSQL database. To use an existing dedicated test database, set `GWAD_TEST_DATABASE_URL`.
 
 ```sh
-python3 scripts/check-services.py
+python3 xtask/check-services.py
 ```
 
 The script builds all three binaries, provisions test credentials and verifies worker recovery, meter backfill and wake-up replay rejection on loopback.
@@ -75,7 +75,7 @@ target/debug/smgw-sim serve target/services-pki/management/smgw target/services-
 In a third terminal, open a disposable PostgreSQL shell and initialize the catalog. Run the remaining commands in that shell. For a persistent installation, supply your own `GWAD_DATABASE_URL` instead. Use a fresh database for this schema.
 
 ```sh
-python3 scripts/gwad-postgres.py -- "$SHELL"
+python3 xtask/gwad-postgres.py -- "$SHELL"
 target/debug/gwad init
 ```
 

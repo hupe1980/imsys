@@ -2,7 +2,7 @@
 
 `gwad` queues and executes commissioned gateway reads. PostgreSQL stores the gateway recipient, peer certificate fingerprint, requested window, dispatch timestamp and terminal result.
 
-To try the operator desk, run `python3 scripts/run-consoles.py --fleet` from the workspace root. For a standalone installation, initialize a fresh PostgreSQL database, set `GWAD_PROVISIONING` to the trusted local policy, then commission the gateways. The [commissioning walkthrough](../../site/content/guide/services.md#commission-the-gateway) includes a working policy and manifest.
+To try the operator desk, run `python3 xtask/run-consoles.py --fleet` from the workspace root. For a standalone installation, initialize a fresh PostgreSQL database, set `GWAD_PROVISIONING` to the trusted local policy, then commission the gateways. The [commissioning walkthrough](../../site/content/guide/services.md#commission-the-gateway) includes a working policy and manifest.
 
 ```sh
 gwad inventory preview gateways.json > review.json

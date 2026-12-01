@@ -1,5 +1,5 @@
 // Capture the GWA desk for the README and the guide, in light and dark.
-// Run: uv run scripts/run-consoles.py --fleet -- node scripts/screenshots.cjs
+// Run: uv run xtask/run-consoles.py --fleet -- node xtask/screenshots.cjs
 // Needs Playwright for Node and `cwebp` on PATH. Writes site/static/img/desk-*.webp.
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");

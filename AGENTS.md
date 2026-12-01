@@ -7,7 +7,7 @@ Instructions for every coding agent, and every person, working in this repositor
 - **The gateway core stays heap-free and I/O-free.** `smgw-core`, `smgw-sec`, `smgw-lmn` (acquisition), `mme` and `gwa-events` build for `thumbv7em-none-eabihf` without an allocator. Time, sockets and files are inputs.
 - **Values are exact.** A reading is `coefficient × 10^scale` and travels as an exact decimal; never round it or turn it into a float.
 - **A failed import or read changes nothing.** Imports are all-or-nothing; a desk transaction commits the state and its event together.
-- **Roles stay separate.** `services/` holds the product (`gwad`, on the `crates/gwa-service` kit, serving `web/desk/`); `tools/` holds the simulators and their shell. The meter simulator never links the gateway core, neither simulator links `gwad` or `gwa-service`, and the DLMS client and server features stay apart (`scripts/service_build.py` checks this).
+- **Roles stay separate.** `services/` holds the product (`gwad`, on the `crates/gwa-service` kit, serving `web/desk/`); `tools/` holds the simulators and their shell. The meter simulator never links the gateway core, neither simulator links `gwad` or `gwa-service`, and the DLMS client and server features stay apart (`xtask/service_build.py` checks this).
 - **Hard cuts are fine.** imsys is unreleased: no compatibility shims, SQL schemas are edited in place, and a fresh database is initialized with `gwad init`.
 - **Never discard work you did not make.** Do not run `git checkout`, `restore`, `reset --hard`, `stash` or `clean` over changes you have not read.
 
@@ -35,7 +35,7 @@ just lint        # fmt, bare-metal checks, clippy, event and OpenAPI contracts, 
 just test        # workspace tests (PostgreSQL via GWAD_TEST_DATABASE_URL or a container), wake-up replay, services
 just services    # the three-process GWA, gateway and meter run
 GWAD_WRITE_EXAMPLES=1 cargo test -p gwad published_examples   # after changing an event payload
-uv run scripts/check-events.py
+uv run xtask/check-events.py
 cd web/desk && npm run gen                                   # after changing the OpenAPI document
 ```
 

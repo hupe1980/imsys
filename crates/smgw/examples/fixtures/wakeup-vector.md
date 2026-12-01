@@ -9,4 +9,4 @@ The fixture was assembled independently of the Rust parser and verifier. OpenSSL
 | `wakeup-v1.bin` | `41f2cb7eedb1cb709da746dd462344fa8772a234f85d82ecddaa53ffeabd1b0f` |
 | `wakeup-gwa-public.pem` | `d223cf6fc8ed5879726283f4b9c74027277c3d22d240d147ce824a3e35a8a22c` |
 
-From a repository checkout, run `python3 scripts/check-wakeup-fixture.py` for an OpenSSL CLI cross-check of the retained packet and public key.
+From a repository checkout, run `python3 xtask/check-wakeup-fixture.py` for an OpenSSL CLI cross-check of the retained packet and public key.

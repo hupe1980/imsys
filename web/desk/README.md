@@ -25,4 +25,4 @@ For `desk-dev`, start a desk with `gwad ui 127.0.0.1:8080` (no `--desk` needed) 
 - **API text is text.** Render it as React children only; Biome refuses `dangerouslySetInnerHTML`, and the CSP allows no inline script.
 - **Routes keep their shape.** Views are hash routes (`#queue?…`, `#job/7`, `#job/7/dispatches/1`, `#new`, `#routes`, `#gateway/…`), because the organization sign-in validates its return target against that grammar.
 - **The tab forgets.** The credential and read drafts live in session storage only and are removed, with every cached answer, on sign-out and on a 401.
-- **Labels are the test's handles.** `scripts/check-consoles.cjs` and `scripts/check-workforce.cjs` find controls by role and text, and scan every view with axe in both colour schemes. Change a label there too.
+- **Labels are the test's handles.** `xtask/check-consoles.cjs` and `xtask/check-workforce.cjs` find controls by role and text, and scan every view with axe in both colour schemes. Change a label there too.

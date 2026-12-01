@@ -27,7 +27,7 @@ cargo test --locked --workspace --all-features --all-targets
 cargo test --locked --workspace --all-features --doc
 ```
 
-Use `python3 scripts/check-packages.py --allow-dirty` to exercise the extracted release archives. The package examples require Python 3.11.4 or later, Mosquitto 2 with its clients and OpenSSL with Brainpool support. Check the embedded libraries with the bare-metal target.
+Use `python3 xtask/check-packages.py --allow-dirty` to exercise the extracted release archives. The package examples require Python 3.11.4 or later, Mosquitto 2 with its clients and OpenSSL with Brainpool support. Check the embedded libraries with the bare-metal target.
 
 ```sh
 rustup target add thumbv7em-none-eabihf
@@ -37,17 +37,17 @@ cargo check --locked -p mme -p smgw-core -p smgw-sec -p smgw-lmn -p smgw-cls --t
 ## Check fleet dispatch
 
 ```sh
-python3 scripts/run-consoles.py --fleet -- python3 scripts/check-fleet.py
+python3 xtask/run-consoles.py --fleet -- python3 xtask/check-fleet.py
 ```
 
-The lab withholds one callback, measures 20 dispatch acknowledgments, and checks that another recipient can finish. It exercises receipt replay, retry exhaustion, revision changes and scoped access. Run `python3 scripts/check-services.py` to exercise daemon crashes and the four-exchange limit.
+The lab withholds one callback, measures 20 dispatch acknowledgments, and checks that another recipient can finish. It exercises receipt replay, retry exhaustion, revision changes and scoped access. Run `python3 xtask/check-services.py` to exercise daemon crashes and the four-exchange limit.
 
 ## Check the browser workflows
 
 With Playwright installed for Node and its Chromium browser available, run the browser check against disposable services and PostgreSQL. Set `CHROME_PATH` to use a locally installed Chrome executable.
 
 ```sh
-python3 scripts/run-consoles.py --fleet -- node scripts/check-consoles.cjs
+python3 xtask/run-consoles.py --fleet -- node xtask/check-consoles.cjs
 ```
 
 Put `playwright` and `@axe-core/playwright` on `NODE_PATH`. The check covers the three roles, keyboard and phone layouts, and an axe scan of every desk view in light and dark. For organization sign-in, use the [Dex and HTTPS acceptance lab](../workforce/#run-the-acceptance-lab).
@@ -70,9 +70,9 @@ After changing the OpenAPI document, run `npm run gen` in `web/desk/` and commit
 With Zola 0.23.6 installed, preview the guide and all seven Rust API references from the workspace root.
 
 ```sh
-scripts/build-site.sh --serve 8000
+xtask/build-site.sh --serve 8000
 ```
 
 Open `http://127.0.0.1:8000/`, or pass a different port to the script. The equivalent Just recipe is `just serve`. Zola reloads the browser when you edit a guide, template or stylesheet. After a Rust API change, press Ctrl-C and restart the preview to rebuild rustdoc.
 
-Run `scripts/build-site.sh` followed by `python3 scripts/check-site.py` to check the publishable site in `target/site/`. [Core API](../../api/smgw_core/index.html) · [Security API](../../api/smgw_sec/index.html) · [LMN API](../../api/smgw_lmn/index.html) · [Gateway API](../../api/smgw/index.html) · [CLS API](../../api/smgw_cls/index.html) · [GWA API](../../api/gwa_core/index.html)
+Run `xtask/build-site.sh` followed by `python3 xtask/check-site.py` to check the publishable site in `target/site/`. [Core API](../../api/smgw_core/index.html) · [Security API](../../api/smgw_sec/index.html) · [LMN API](../../api/smgw_lmn/index.html) · [Gateway API](../../api/smgw/index.html) · [CLS API](../../api/smgw_cls/index.html) · [GWA API](../../api/gwa_core/index.html)

@@ -19,7 +19,7 @@
 With Rust 1.94+, Node 26, Python 3, OpenSSL with Brainpool support and Docker running, start a disposable local session. It builds the desk on the way.
 
 ```sh
-python3 scripts/run-consoles.py
+python3 xtask/run-consoles.py
 ```
 
 Open the three private URLs printed in the terminal. Advance the register in **mME**, pause reception or inspect events in **SMGW**, and dispatch the pending read in **GWA**. You can close the tab after acceptance and reopen the read from the queue to inspect its receipt and readings. Ctrl-C removes the session and its database.
@@ -28,14 +28,14 @@ The desk adapts to a phone and follows the system's light or dark scheme. `just 
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-queue-dark.webp"><img src="site/static/img/desk-queue-light.webp" alt="The read queue with status tabs, a recipient lookup and two reads of the demo gateway" width="1280"></picture>
 
-Use `python3 scripts/run-consoles.py --fleet` for two independently commissioned gateways on one callback address. The demo signs in as `demo-dispatcher`. For a standalone GWA, grant each employee viewer or dispatcher access to their assigned recipients. [Operator setup](services/gwad/README.md) · [Organization sign-in and offboarding](site/content/guide/workforce.md)
+Use `python3 xtask/run-consoles.py --fleet` for two independently commissioned gateways on one callback address. The demo signs in as `demo-dispatcher`. For a standalone GWA, grant each employee viewer or dispatcher access to their assigned recipients. [Operator setup](services/gwad/README.md) · [Organization sign-in and offboarding](site/content/guide/workforce.md)
 
 ## Run a gateway read
 
 From the workspace root, with Rust 1.94 or later, Python 3, OpenSSL with Brainpool support and Docker running:
 
 ```sh
-python3 scripts/check-services.py
+python3 xtask/check-services.py
 ```
 
 The script provisions credentials, starts PostgreSQL and the three processes, and verifies interrupted reads and certificate rollover. Set `GWAD_TEST_DATABASE_URL` to use an existing dedicated test database. [Manual walkthrough](https://hupe1980.github.io/imsys/guide/services/)

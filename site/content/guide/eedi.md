@@ -34,7 +34,7 @@ From the workspace root, build the example first. Then pass a directory generate
 
 ```sh
 cargo build --locked -p smgw-cls --features eedi --example eedi_control
-python3 scripts/run-eedi.py -- cargo run --locked -p smgw-cls --features eedi --example eedi_control -- target/test-pki
+python3 xtask/run-eedi.py -- cargo run --locked -p smgw-cls --features eedi --example eedi_control -- target/test-pki
 ```
 
 For a missing or expired test identity, run `just eedi` to provision a new set. For a handshake error, check the OpenSSL provider and the generated roles. [TLS troubleshooting](../development/#diagnose-a-failure)

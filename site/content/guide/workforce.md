@@ -51,5 +51,5 @@ Before a pilot, open two sessions for a test employee. Disable that account in t
 The lab uses Dex, Chromium, a private HTTPS proxy and disposable PostgreSQL. From the workspace root, run the following with Docker, OpenSSL, Apache `htpasswd`, Node and Playwright available. Set `CHROME_PATH` to use an installed Chrome executable.
 
 ```sh
-python3 scripts/check-workforce.py
+python3 xtask/check-workforce.py
 ```

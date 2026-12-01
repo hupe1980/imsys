@@ -546,7 +546,7 @@ def run(bins, work, stack):
     assert f"id={confirmed['id']} " in listing and "pending=-" in listing, listing
     captured = work / "captured-events.json"
     captured.write_text(json.dumps(sink.seen))
-    subprocess.run(["uv", "run", "--quiet", ROOT / "scripts/check-events.py", captured], check=True)
+    subprocess.run(["uv", "run", "--quiet", ROOT / "xtask/check-events.py", captured], check=True)
     desk.stop()
     print(f"Delivered {len(sink.seen)} signed events, refused a forged erasure and erased the household on a signed one.")
 
@@ -575,7 +575,7 @@ def run(bins, work, stack):
 
 if __name__ == "__main__":
     if "GWAD_TEST_DATABASE_URL" not in os.environ:
-        sys.exit(subprocess.call([sys.executable, ROOT / "scripts/gwad-postgres.py", "--",
+        sys.exit(subprocess.call([sys.executable, ROOT / "xtask/gwad-postgres.py", "--",
                                   sys.executable, __file__]))
     os.environ["GWAD_DATABASE_URL"] = os.environ["GWAD_TEST_DATABASE_URL"]
     binaries = build()

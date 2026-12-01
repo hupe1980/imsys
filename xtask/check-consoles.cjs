@@ -1,4 +1,4 @@
-// Run under scripts/run-consoles.py with Playwright installed for Node.
+// Run under xtask/run-consoles.py with Playwright installed for Node.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
