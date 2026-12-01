@@ -9,6 +9,6 @@ cargo run --locked -p smgw-sim -- serve target/services-pki/management/smgw targ
   127.0.0.1:41001 127.0.0.1:41002 127.0.0.1:4059
 ```
 
-Use the same private replay database across restarts. Meter history is held in memory and refreshed on each authorized profile read. Over DLMS, the meter must confirm release before new readings become visible. Over SML, the gateway imports one complete answer frame. For fixture setup and a process-level restart check run `python3 xtask/check-services.py` from the workspace root. [Service walkthrough](../../site/content/guide/services.md)
+Use the same private replay database across restarts. Meter history is held in memory and refreshed on each authorized profile read. Over DLMS, the meter must confirm release before new readings become visible. Over SML, the gateway imports one complete answer frame. `just services` provisions fixtures and checks process restarts. [Service walkthrough](../../site/content/guide/services.md)
 
 Several commissioned simulators can call one GWA console address. Each connects with its own bundle and confirms the signed wake-up associated with its callback.

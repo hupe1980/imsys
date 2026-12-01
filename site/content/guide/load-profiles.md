@@ -76,7 +76,7 @@ Decode each frame with [sml-kit](https://github.com/hupe1980/sml-kit) (`smgw_lmn
 
 A basic meter only pushes its register with a seconds index. Record the first reading the gateway receives in each slot with `capture_reading` and a `Slot { reference_utc, received_utc }` from the gateway's trusted clock. The reception must fall in `[reference, reference + period)`. [Push reading API](../../api/smgw_lmn/sml/fn.capture_reading.html)
 
-To run the simulator pair over SML, start the meter with `mme-sim --protocol sml` and the gateway with `smgw-sim serve … --meter-protocol sml`. Both consoles show the protocol next to the meter endpoint. `python3 xtask/run-consoles.py --fleet` commissions one gateway per protocol.
+To run the simulator pair over SML, start the meter with `mme-sim --protocol sml` and the gateway with `smgw-sim serve … --meter-protocol sml`. Both consoles show the protocol next to the meter endpoint. `just demo` commissions one gateway per protocol.
 
 ## Record an OMS gas meter
 

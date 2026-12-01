@@ -18,13 +18,13 @@ Pass the identity, trust anchor and expected peer leaf to `TlsEndpoint::from_ide
 
 From the workspace root, use Rust 1.90 or later, Python 3, OpenSSL with Brainpool support, SoftHSM 2, OpenSC and the OpenSSL PKCS#11 provider. On Ubuntu the build prerequisites are `build-essential git libssl-dev pkg-config openssl softhsm2 opensc meson ninja-build`. On macOS install OpenSSL, SoftHSM, OpenSC, Meson, Ninja and pkg-config with Homebrew. Use the same OpenSSL installation for the CLI, Rust and the provider.
 
-If the provider is already installed, run `python3 xtask/check-token.py` or `just token`. To build the version used by CI locally, run these commands.
+If the provider is already installed, run `just token`. To build the version used by CI locally, run these commands.
 
 ```sh
 git clone --branch v1.3.0 --depth 1 https://github.com/openssl-projects/pkcs11-provider.git target/token-tools/source
 meson setup target/token-tools/build target/token-tools/source
 meson compile -C target/token-tools/build pkcs11
-python3 xtask/check-token.py
+just token
 ```
 
 The check looks for the provider in the OpenSSL modules directory and the local build above. For a different installation, set `SMGW_PKCS11_PROVIDER` to the provider library, `SMGW_SOFTHSM_MODULE` to SoftHSM's PKCS#11 library and `SMGW_OPENSSL` to the matching OpenSSL executable as needed.

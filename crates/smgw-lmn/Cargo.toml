@@ -26,7 +26,7 @@ mme = { workspace = true, optional = true }
 smgw-core = { workspace = true, optional = true }
 dlms-cosem-kit = { version = "0.4", default-features = false }
 sml-kit = { version = "0.1.2", default-features = false, optional = true }
-mbus-kit = { version = "0.3", default-features = false, features = ["oms"], optional = true }
+mbus-kit = { version = "0.4", default-features = false, features = ["oms"], optional = true }
 
 [[example]]
 name = "dlms_backfill"

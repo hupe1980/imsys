@@ -1,10 +1,30 @@
 # imsys
 
+> **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
+
 `imsys` is a Rust workspace for smart meter gateway administration. The administrator, `gwad`, stores commissioned gateway revisions and read jobs in PostgreSQL, and its desk lets dispatchers queue, dispatch and investigate meter reads. Two loopback simulators let you exercise the full exchange with fixture credentials.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-read-dark.webp"><img src="site/static/img/desk-read-light.webp" alt="The GWA desk showing read #1: the request, its completed dispatch receipt and the reservation that reached the meter" width="1280"></picture>
 
-> **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
+## Quick start
+
+```sh
+just doctor      # what is missing, with the fix
+just demo        # the seeded desk, two simulated gateways and their meters; Ctrl-C stops it
+```
+
+Open the three private links it prints. Advance the register in **mME**, pause reception or inspect events in **SMGW**, and dispatch the pending read in **GWA** as `demo-dispatcher`. The two gateways read their meters over DLMS and SML and call one GWA listener. `just demo-down` removes what a killed demo left behind.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-queue-dark.webp"><img src="site/static/img/desk-queue-light.webp" alt="The read queue with status tabs, a recipient lookup and two reads of the demo gateway" width="1280"></picture>
+
+| Command | Does |
+| --- | --- |
+| `just dev` | The same estate from source, with the desk on hot reload, on the `just db-up` database |
+| `just db-up` | A loopback PostgreSQL that `test` and `dev` use; `just db-down` removes it |
+| `just fmt`, `just lint`, `just test` | Format; lint, contracts and the desk check; every test including the three-process run |
+| `just ci` | Lint, tests, examples and the site, as CI runs them |
+
+For a standalone GWA, grant each employee viewer or dispatcher access to their recipients. [Operator setup](services/gwad/README.md) · [Organization sign-in](site/content/guide/workforce.md) · [Desk development](web/desk/README.md)
 
 | Part | Role |
 | --- | --- |
@@ -13,32 +33,8 @@
 | [gwa-service](crates/gwa-service/) | The HTTP shell `gwad` is built on: problem details, the request guard, security headers and the desk's files. |
 | [smgw-sim](tools/smgw-sim/) | Tool: simulate the gateway, verify wake-ups and read its commissioned DLMS or SML meter. |
 | [mme-sim](tools/mme-sim/) | Tool: simulate a German *moderne Messeinrichtung* (mME) with a cumulative energy register and local consumption history, over DLMS/COSEM or SML. |
-
-## Open the consoles
-
-With Rust 1.94+, Node 26, Python 3, OpenSSL with Brainpool support and Docker running, start a disposable local session. It builds the desk on the way.
-
-```sh
-python3 xtask/run-consoles.py
-```
-
-Open the three private URLs printed in the terminal. Advance the register in **mME**, pause reception or inspect events in **SMGW**, and dispatch the pending read in **GWA**. You can close the tab after acceptance and reopen the read from the queue to inspect its receipt and readings. Ctrl-C removes the session and its database.
-
-The desk adapts to a phone and follows the system's light or dark scheme. `just desk-dev` runs it with hot reload against a desk on `127.0.0.1:8080`. [Desk development](web/desk/README.md)
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-queue-dark.webp"><img src="site/static/img/desk-queue-light.webp" alt="The read queue with status tabs, a recipient lookup and two reads of the demo gateway" width="1280"></picture>
-
-Use `python3 xtask/run-consoles.py --fleet` for two independently commissioned gateways on one callback address. The demo signs in as `demo-dispatcher`. For a standalone GWA, grant each employee viewer or dispatcher access to their assigned recipients. [Operator setup](services/gwad/README.md) · [Organization sign-in and offboarding](site/content/guide/workforce.md)
-
-## Run a gateway read
-
-From the workspace root, with Rust 1.94 or later, Python 3, OpenSSL with Brainpool support and Docker running:
-
-```sh
-python3 xtask/check-services.py
-```
-
-The script provisions credentials, starts PostgreSQL and the three processes, and verifies interrupted reads and certificate rollover. Set `GWAD_TEST_DATABASE_URL` to use an existing dedicated test database. [Manual walkthrough](https://hupe1980.github.io/imsys/guide/services/)
+| [schemas](schemas/) | The published OpenAPI document and event schemas. |
+| [xtask](xtask/) | PKI fixtures and the checks behind the `just` recipes. |
 
 ## Libraries
 

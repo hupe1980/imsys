@@ -85,6 +85,7 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
                 7,
                 "DE0001234567890123456789012345678",
                 &units,
+                "0e5453540000000001",
                 &request,
                 "2026-11-30T09:31:12Z",
             ),
@@ -101,8 +102,7 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
             "2026-11-30T09:31:12Z",
         ),
     ];
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../schemas/events/v1/examples");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/events/v1/examples");
     for event in examples {
         let name = event["type"].as_str().unwrap();
         let path = dir.join(format!("{name}.json"));
@@ -527,9 +527,11 @@ async fn postgres_events() -> crate::Result<()> {
         .map(|(row, _)| row)
         .find(|row| row.fact.kind == ERASED && row.fact.data["subject"]["id"] == point(1))
         .expect("erasure@1 emitted");
+    // Only the erased installation's gateway, in the form read events carry (SR-002, SR-003).
+    let device: String = gateway(1).iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         notice.fact.data["also_known_as"],
-        json!([{"kind": "unit", "id": unit}])
+        json!([{"kind": "unit", "id": unit}, {"kind": "device", "id": device}])
     );
     assert_eq!(notice.fact.data["basis"], "consent-withdrawn");
     assert_eq!(notice.fact.data["client_reference"], "dsar-1");

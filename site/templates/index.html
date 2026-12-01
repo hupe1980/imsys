@@ -7,6 +7,7 @@
       <h1 id="hero-title">Smart meter gateway <em>administration.</em></h1>
       <p class="lead">Sign in to your assigned fleet, review a commissioned gateway and trace a meter read from dispatch to its quarter-hour readings.</p>
       <div class="actions"><a class="button" href="guide/services/#open-the-consoles">Open the consoles</a><a class="text-link" href="guide/metering/">Explore TAF metering</a></div>
+      <p class="try"><code>just doctor</code> <code>just demo</code> <span>the desk, two gateways and their meters on your machine</span></p>
     </div>
     <figure class="meter">
       <figcaption><span class="signal-mark" aria-hidden="true"></span>Simulated meter reading</figcaption>
@@ -50,7 +51,7 @@
   <section class="status-section" aria-labelledby="status-heading">
     <div class="section-heading">
       <h2 id="status-heading">Status</h2>
-      <p>imsys is unreleased lab software. It is not BSI-certified and is not qualified for field use.</p>
+      <p>imsys is pre-1.0 lab software. It is not BSI-certified and is not qualified for field use.</p>
     </div>
     <div class="status-grid">
       <div><h3>Verified in the lab</h3><ul>
@@ -68,7 +69,7 @@
       <div><h3>Not built yet</h3><ul>
         <li>Machine credentials for stack consumers on a workforce desk</li>
         <li>Profile, certificate, firmware and log administration</li>
-        <li>MCP tools: no AI in the BSI scope</li>
+        <li>An MCP server of its own; read operations declare <code>x-mcp</code>, and no model runs in the BSI scope</li>
       </ul></div>
     </div>
   </section>

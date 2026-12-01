@@ -35,6 +35,8 @@ a:focus-visible, summary:focus-visible, pre:focus-visible { outline: 3px solid v
 .lead { font-size: clamp(1.12rem, 1.5vw, 1.35rem); color: var(--secondary); line-height: 1.5; }
 .intro .lead { margin-top: 1.35rem; max-width: 48ch; }
 .actions { gap: 1.2rem; flex-wrap: wrap; margin-top: 2rem; }
+.try { margin-top: 1.1rem; color: var(--secondary); font-size: .92rem; }
+.try code { font: .9rem var(--mono); padding: .15rem .45rem; border: 1px solid var(--line); border-radius: .35rem; margin-right: .35rem; }
 .button { display: inline-flex; align-items: center; min-height: 2.9rem; padding: .55rem 1.15rem; background: var(--button); color: white; border-radius: .28rem; text-decoration: none; font-weight: 650; }
 .button:hover { background: var(--accent); }
 .text-link { font-weight: 620; }

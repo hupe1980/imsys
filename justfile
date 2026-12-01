@@ -2,11 +2,41 @@
 default:
     @just --list
 
-# Apply Rust formatting across the workspace.
+# Say what this machine is missing, with the fix for each.
+doctor:
+    python3 xtask/doctor.py
+
+# Start the seeded desk with two simulated gateways and print the links. Ctrl-C stops it.
+demo:
+    python3 xtask/run-consoles.py --fleet --demo
+
+# Remove what an interrupted demo left: its database container and target/demo.
+demo-down:
+    #!/usr/bin/env bash
+    set -eu
+    ids=$(docker ps -aq --filter label=imsys.demo)
+    if [ -n "$ids" ]; then docker rm -f $ids >/dev/null; fi
+    rm -rf target/demo
+    echo "Demo removed."
+
+# Run the seeded estate from source with the desk on hot reload, on the db-up database.
+dev: db-up
+    python3 xtask/run-consoles.py --fleet --dev
+
+# Start the local development PostgreSQL (loopback only) and print its URL.
+db-up:
+    @python3 xtask/db.py up
+
+# Remove the local development PostgreSQL.
+db-down:
+    @python3 xtask/db.py down
+
+# Apply Rust and desk formatting.
 fmt:
     cargo fmt --all
+    cd web/desk && npm run format
 
-# Check formatting, embedded library configurations and workspace lints.
+# Check formatting, embedded library configurations, lints, contracts, dependencies and the desk.
 lint:
     cargo fmt --all -- --check
     cargo check --locked -p mme -p smgw-core -p smgw-sec -p smgw --no-default-features
@@ -17,12 +47,32 @@ lint:
     cargo deny check
     just desk-check
 
-# Run the workspace tests, including examples and doctests.
+# Run the workspace tests, doctests, wake-up replay and the three-process run (in db-up's PostgreSQL if running).
 test:
+    #!/usr/bin/env bash
+    set -eu
+    if [ -z "${GWAD_TEST_DATABASE_URL:-}" ] && [ -f target/db-url ]; then
+        export GWAD_TEST_DATABASE_URL=$(python3 xtask/db.py fresh gwad_test)
+    fi
     cargo test --locked --workspace --all-features --all-targets
     cargo test --locked --workspace --all-features --doc
     python3 xtask/check-wakeup-replay.py
     python3 xtask/check-services.py
+
+# Run the examples CI runs.
+examples:
+    #!/usr/bin/env bash
+    set -eu
+    for source in crates/smgw-core/examples/*.rs; do
+        cargo run --locked -q -p smgw-core --example "$(basename "$source" .rs)"
+    done
+    just dlms
+    just mms
+    just wakeup
+    cargo run --locked -q -p smgw-cls --no-default-features --example relay_tariff
+
+# Everything CI runs that needs no system package beyond `just doctor`'s.
+ci: lint test examples site
 
 # Build the GWA desk into web/desk/dist for `gwad ui --desk web/desk/dist`.
 desk:
@@ -32,16 +82,13 @@ desk:
 desk-check:
     cd web/desk && ([ -d node_modules ] || npm ci --ignore-scripts) && npm run check
 
-# Run the desk with hot reload against a desk on 127.0.0.1:8080 (GWAD_URL overrides).
+# Run only the desk with hot reload against a gwad on 127.0.0.1:8080 (GWAD_URL overrides).
 desk-dev:
     cd web/desk && ([ -d node_modules ] || npm ci --ignore-scripts) && npm run dev
 
 # Regenerate the desk screenshots in site/static/img (Playwright and cwebp needed).
 screenshots:
     python3 xtask/run-consoles.py --fleet -- node xtask/screenshots.cjs
-
-# Run lint and tests together.
-check: lint test
 
 # Build and exercise the release archives, including local uncommitted changes.
 packages:
@@ -64,7 +111,7 @@ _ensure-pki directory:
     @if [ ! -d {{quote(directory)}} ]; then just pki {{quote(directory)}}; fi
 
 # Read the simulated 1250 W measurement through the authenticated gateway.
-demo directory="target/test-pki": (_ensure-pki directory)
+mms directory="target/test-pki": (_ensure-pki directory)
     cargo run --locked -p smgw-cls --features simulator --example mms_read -- {{quote(directory)}}
 
 # Read the same meter with a file-backed key and a disposable PKCS#11 token.

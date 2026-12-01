@@ -468,8 +468,7 @@ mod tests {
     #[tokio::test]
     async fn inventory_contract() -> Result<()> {
         let Ok(url) = std::env::var("GWAD_TEST_DATABASE_URL") else {
-            let script =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/gwad-postgres.py");
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/gwad-postgres.py");
             let result = Command::new("python3")
                 .arg(script)
                 .arg("--")

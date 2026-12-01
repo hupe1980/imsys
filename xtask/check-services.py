@@ -530,7 +530,8 @@ def run(bins, work, stack):
     forwarded = sink.wait(lambda e: e["type"] == "de.imsys.metering-point.erased"
                           and e["data"]["subject"]["id"] == metering_point)
     assert forwarded["data"]["subject"] == {"kind": "metering-point", "id": metering_point}
-    assert forwarded["data"]["also_known_as"] == [{"kind": "unit", "id": unit}]
+    assert forwarded["data"]["also_known_as"] == [{"kind": "unit", "id": unit},
+                                                  {"kind": "device", "id": recipient.lower()}]
     # OPS-1: probes and counts on their own listener, without personal data.
     # The listener is announced before the desk's own address.
     ops = next(line for line in desk.log if line.startswith("OPS ")).removeprefix("OPS ").removesuffix("metrics")
@@ -574,6 +575,10 @@ def run(bins, work, stack):
 
 
 if __name__ == "__main__":
+    if "GWAD_TEST_DATABASE_URL" not in os.environ and (ROOT / "target/db-url").is_file():
+        # A database of its own in `just db-up`'s PostgreSQL: leftover receipts would change the run.
+        os.environ["GWAD_TEST_DATABASE_URL"] = subprocess.check_output(
+            [sys.executable, ROOT / "xtask/db.py", "fresh", "gwad_services"], text=True).strip()
     if "GWAD_TEST_DATABASE_URL" not in os.environ:
         sys.exit(subprocess.call([sys.executable, ROOT / "xtask/gwad-postgres.py", "--",
                                   sys.executable, __file__]))

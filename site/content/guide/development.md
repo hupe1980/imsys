@@ -18,16 +18,18 @@ weight = 7
 
 ## Check the workspace
 
-Run the Rust checks from the workspace root. The GWA tests start PostgreSQL through Docker or use a dedicated database supplied in `GWAD_TEST_DATABASE_URL`.
+`just doctor` lists the tools each command needs. From the workspace root:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
-cargo test --locked --workspace --all-features --all-targets
-cargo test --locked --workspace --all-features --doc
+just db-up    # optional: a loopback PostgreSQL the GWA tests reuse
+just lint     # formatting, bare-metal builds, clippy, event and OpenAPI contracts, cargo deny, desk check
+just test     # workspace tests, doctests, wake-up replay and the three-process run
+just ci       # lint, test, the examples and the site
 ```
 
-Use `python3 xtask/check-packages.py --allow-dirty` to exercise the extracted release archives. The package examples require Python 3.11.4 or later, Mosquitto 2 with its clients and OpenSSL with Brainpool support. Check the embedded libraries with the bare-metal target.
+Without `just db-up` or `GWAD_TEST_DATABASE_URL`, each GWA test starts its own disposable PostgreSQL.
+
+`just packages` exercises the extracted release archives. The package examples require Python 3.11.4 or later, Mosquitto 2 with its clients and OpenSSL with Brainpool support. Check the embedded libraries with the bare-metal target.
 
 ```sh
 rustup target add thumbv7em-none-eabihf
@@ -54,11 +56,10 @@ Put `playwright` and `@axe-core/playwright` on `NODE_PATH`. The check covers the
 
 ## Work on the desk
 
-The desk is a React and TypeScript application in `web/desk/`, typed by the published OpenAPI document. Node 26 builds it; `cargo build` never needs Node.
+The desk is a React and TypeScript application in `web/desk/`, typed by the published OpenAPI document. Node builds it; `cargo build` never does.
 
 ```sh
-gwad ui 127.0.0.1:8080          # a desk serving only the API
-just desk-dev                   # hot reload on :5173, proxied to it
+just dev                        # seeded estate, desk with hot reload on :5173
 just desk-check                 # generated types, tsc, Biome, Vitest, build
 just screenshots                # refresh site/static/img/desk-*.webp
 ```
@@ -70,9 +71,9 @@ After changing the OpenAPI document, run `npm run gen` in `web/desk/` and commit
 With Zola 0.23.6 installed, preview the guide and all seven Rust API references from the workspace root.
 
 ```sh
-xtask/build-site.sh --serve 8000
+just serve        # or: just serve 8001
 ```
 
-Open `http://127.0.0.1:8000/`, or pass a different port to the script. The equivalent Just recipe is `just serve`. Zola reloads the browser when you edit a guide, template or stylesheet. After a Rust API change, press Ctrl-C and restart the preview to rebuild rustdoc.
+Open `http://127.0.0.1:8000/`. Zola reloads the browser when you edit a guide, template or stylesheet. After a Rust API change, press Ctrl-C and restart the preview to rebuild rustdoc.
 
-Run `xtask/build-site.sh` followed by `python3 xtask/check-site.py` to check the publishable site in `target/site/`. [Core API](../../api/smgw_core/index.html) · [Security API](../../api/smgw_sec/index.html) · [LMN API](../../api/smgw_lmn/index.html) · [Gateway API](../../api/smgw/index.html) · [CLS API](../../api/smgw_cls/index.html) · [GWA API](../../api/gwa_core/index.html)
+`just site` builds and checks the publishable site in `target/site/`, including every schema URL the events and the OpenAPI document name. [Core API](../../api/smgw_core/index.html) · [Security API](../../api/smgw_sec/index.html) · [LMN API](../../api/smgw_lmn/index.html) · [Gateway API](../../api/smgw/index.html) · [CLS API](../../api/smgw_cls/index.html) · [GWA API](../../api/gwa_core/index.html)

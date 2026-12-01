@@ -294,6 +294,7 @@ pub(crate) fn erased_fact(
     number: i64,
     point: &str,
     units: &[String],
+    gateway: &str,
     request: &Request<'_>,
     at: &str,
 ) -> Fact {
@@ -303,14 +304,13 @@ pub(crate) fn erased_fact(
         "basis": request.basis,
         "erased_at": at,
     });
-    // The gateway joins these as a `device` once the umbrella's `also_known_as`
-    // accepts that kind (FEEDBACK_UMBRELLA.md); consumers validate against it.
-    if !units.is_empty() {
-        data["also_known_as"] = units
-            .iter()
-            .map(|u| json!({"kind": "unit", "id": u}))
-            .collect();
-    }
+    // Read events name the gateway by its recipient, so consumers may have filed
+    // the household under it.
+    data["also_known_as"] = units
+        .iter()
+        .map(|u| json!({"kind": "unit", "id": u}))
+        .chain([json!({"kind": "device", "id": gateway})])
+        .collect();
     if let Some(reference) = request.client_reference {
         data["client_reference"] = json!(reference);
     }
@@ -376,7 +376,8 @@ pub(crate) async fn erase(
         .filter_map(|id| gwa_core::parse_recipient(id).ok().map(Vec::from))
         .collect();
     let installations = sqlx::query(
-        "SELECT i.gateway_id,i.metering_point,i.units FROM gwad.installations i
+        "SELECT i.gateway_id,i.metering_point,i.units,encode(g.recipient,'hex') AS recipient
+         FROM gwad.installations i
          JOIN gwad.gateways g ON g.id=i.gateway_id
          WHERE i.metering_point=ANY($1) OR i.units && $2::text[] OR g.recipient=ANY($3)
          ORDER BY i.gateway_id FOR UPDATE OF i",
@@ -391,6 +392,7 @@ pub(crate) async fn erase(
         let gateway: i64 = installation.try_get("gateway_id")?;
         let point: String = installation.try_get("metering_point")?;
         let units: Vec<String> = installation.try_get("units")?;
+        let recipient: String = installation.try_get("recipient")?;
         let readings = sqlx::query(
             "DELETE FROM gwad.records r USING gwad.jobs j WHERE r.job_id=j.id AND j.metering_point=$1",
         )
@@ -420,7 +422,11 @@ pub(crate) async fn erase(
         )
         .fetch_one(&mut *db)
         .await?;
-        insert(db, &erased_fact(number, &point, &units, request, &at)).await?;
+        insert(
+            db,
+            &erased_fact(number, &point, &units, &recipient, request, &at),
+        )
+        .await?;
         erased.push(Erased {
             metering_point: point,
             units,

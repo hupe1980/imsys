@@ -1,5 +1,8 @@
-"""Check the assembled site, including links into the generated Rust API."""
+"""Check the assembled site: pages, links into the Rust API, and the published schemas."""
 from html.parser import HTMLParser
+import json
+import re
+import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree
@@ -64,6 +67,39 @@ def main():
             if resolved.fragment and unquote(resolved.fragment) not in read(target).ids:
                 raise SystemExit(f"{path}: missing anchor: {ref}")
     print(f"{len(pages)} pages, sitemap, canonical URLs and local API links verified.")
+    check_schemas(root, output, base)
+    check_readmes(root)
+
+
+def check_readmes(root):
+    """Relative links in tracked Markdown outside the site resolve to a file or directory."""
+    files = subprocess.check_output(["git", "ls-files", "*.md"], text=True, cwd=root).split()
+    for name in files:
+        if name.startswith("site/content/"):
+            continue
+        path = root / name
+        for target in re.findall(r"\]\(([^)\s#]+)(?:#[^)]*)?\)", path.read_text(encoding="utf-8")):
+            if not re.match(r"[a-z]+:", target) and not (path.parent / target).exists():
+                raise SystemExit(f"{name}: missing link target {target}")
+
+
+def check_schemas(root, output, base):
+    """Each published schema keeps its URL and bytes: consumers route by these dataschema URLs (SR-006)."""
+    schemas = root / "schemas"
+    files = sorted(p for p in schemas.rglob("*.json") if p.is_file())
+    for source in files:
+        published = output / "contracts" / source.relative_to(schemas)
+        if not published.is_file() or published.read_bytes() != source.read_bytes():
+            raise SystemExit(f"{published}: missing or differs from {source.relative_to(root)}")
+    urls = {base + "contracts/api/v1/openapi.json"}
+    for example in (schemas / "events/v1/examples").glob("*.json"):
+        schema = json.loads(example.read_text())["dataschema"]
+        if schema.startswith(base):
+            urls.add(schema)
+    for url in sorted(urls):
+        if not (output / url[len(base):]).is_file():
+            raise SystemExit(f"{url}: named by the catalogue or API but not published")
+    print(f"{len(files)} schema files and {len(urls)} schema URLs published unchanged.")
 
 
 if __name__ == "__main__":

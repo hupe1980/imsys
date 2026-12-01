@@ -6,6 +6,10 @@
       {
         "id": "unit-heat-pump-1",
         "kind": "unit"
+      },
+      {
+        "id": "0e5453540000000001",
+        "kind": "device"
       }
     ],
     "basis": "request",

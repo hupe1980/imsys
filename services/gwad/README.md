@@ -2,7 +2,7 @@
 
 `gwad` queues and executes commissioned gateway reads. PostgreSQL stores the gateway recipient, peer certificate fingerprint, requested window, dispatch timestamp and terminal result.
 
-To try the operator desk, run `python3 xtask/run-consoles.py --fleet` from the workspace root. For a standalone installation, initialize a fresh PostgreSQL database, set `GWAD_PROVISIONING` to the trusted local policy, then commission the gateways. The [commissioning walkthrough](../../site/content/guide/services.md#commission-the-gateway) includes a working policy and manifest.
+To try the operator desk, run `just demo` from the workspace root. For a standalone installation, initialize a fresh PostgreSQL database, set `GWAD_PROVISIONING` to the trusted local policy, then commission the gateways. The [commissioning walkthrough](../../site/content/guide/services.md#commission-the-gateway) includes a working policy and manifest.
 
 ```sh
 gwad inventory preview gateways.json > review.json
@@ -13,7 +13,7 @@ just desk
 gwad ui 127.0.0.1:0 --desk web/desk/dist
 ```
 
-`--desk` serves the built [desk](../../desk/) from that directory; without it the desk serves only the REST API. The files are read once at start, so rebuild and restart to update the desk.
+`--desk` serves the built [desk](../../web/desk/) from that directory; without it the desk serves only the REST API. The files are read once at start, so rebuild and restart to update the desk.
 
 The preview shows the target revision, peer pin and pending-read count. Apply commits the reviewed batch as one transaction. A stale preview or busy gateway leaves the batch unapplied. Retry a lost response with the same request ID. The desk reloads the committed inventory across restarts. Add callback addresses to the policy and restart the desk to bind those listeners.
 

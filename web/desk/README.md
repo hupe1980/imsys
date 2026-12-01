@@ -9,13 +9,14 @@ The desk dispatchers and viewers use every shift: the read queue, new reads, dis
 Node comes from `.node-version` (26). `npm ci` runs no install script (`.npmrc`).
 
 ```sh
+just dev           # seeded estate from source, desk with hot reload on :5173
 just desk          # npm ci and build web/desk/dist
-just desk-dev      # hot reload on :5173, proxied to a desk on 127.0.0.1:8080 (GWAD_URL overrides)
+just desk-dev      # only the desk on :5173, proxied to a gwad on 127.0.0.1:8080 (GWAD_URL overrides)
 just desk-check    # generated API types current, tsc, Biome, Vitest, build; part of `just lint`
 just screenshots   # site/static/img/desk-*.webp from the lab, in light and dark
 ```
 
-For `desk-dev`, start a desk with `gwad ui 127.0.0.1:8080` (no `--desk` needed) and open the Vite address with `#access=` and the credential from `gwad grant`.
+`just dev` prints the desk link with its credential. For `desk-dev`, start `gwad ui 127.0.0.1:8080` yourself and add `#access=` and a credential from `gwad grant` to the Vite address.
 
 ## Rules
 

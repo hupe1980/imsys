@@ -8,11 +8,12 @@ import time
 
 
 @contextmanager
-def disposable_database():
+def disposable_database(label="imsys.test"):
+    """Yield the URL of a fresh loopback PostgreSQL; LABEL lets `just demo-down` find a demo's."""
     password = secrets.token_hex(24)
     env = {**os.environ, "POSTGRES_PASSWORD": password}
     container = subprocess.check_output([
-        "docker", "run", "--rm", "-d", "-p", "127.0.0.1::5432",
+        "docker", "run", "--rm", "-d", "--label", f"{label}=1", "-p", "127.0.0.1::5432",
         "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB=gwad", "postgres:18-alpine",
     ], text=True, env=env).strip()
     try:

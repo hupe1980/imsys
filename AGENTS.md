@@ -31,12 +31,14 @@ imsys is the metering point operator specialist of the open utility stack, and i
 ## Build and test
 
 ```sh
+just doctor      # what this machine lacks, with the fix
+just demo        # seeded desk, two gateways and meters; just demo-down after a hard kill
+just dev         # the same from source with the desk on hot reload, on the just db-up database
 just lint        # fmt, bare-metal checks, clippy, event and OpenAPI contracts, cargo deny, desk check
-just test        # workspace tests (PostgreSQL via GWAD_TEST_DATABASE_URL or a container), wake-up replay, services
-just services    # the three-process GWA, gateway and meter run
+just test        # workspace tests (db-up, GWAD_TEST_DATABASE_URL or a container), wake-up replay, services
+just ci          # lint, test, examples and site
 GWAD_WRITE_EXAMPLES=1 cargo test -p gwad published_examples   # after changing an event payload
-uv run xtask/check-events.py
-cd web/desk && npm run gen                                   # after changing the OpenAPI document
+cd web/desk && npm run gen                                    # after changing the OpenAPI document
 ```
 
 Run the focused tests for what you changed, then `just lint` and `just test`. Do not create commits or branches unless asked.
