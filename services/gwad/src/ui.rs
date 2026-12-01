@@ -28,7 +28,7 @@ type BoundCallbacks = Arc<Vec<String>>;
 type Reply = std::result::Result<Json<Value>, ApiError>;
 
 /// The published contract, served as it is on the site.
-pub(crate) const OPENAPI: &str = include_str!("../../../site/static/contracts/api/v1/openapi.json");
+pub(crate) const OPENAPI: &str = include_str!("../../../schemas/api/v1/openapi.json");
 /// Where the API is mounted; the OpenAPI document's server URL.
 const BASE: &str = "/api/v1";
 

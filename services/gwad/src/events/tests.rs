@@ -102,7 +102,7 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
         ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../site/static/contracts/events/v1/examples");
+        .join("../../schemas/events/v1/examples");
     for event in examples {
         let name = event["type"].as_str().unwrap();
         let path = dir.join(format!("{name}.json"));

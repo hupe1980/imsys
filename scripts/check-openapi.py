@@ -19,7 +19,7 @@ from pathlib import Path
 from openapi_spec_validator import validate
 
 ROOT = Path(__file__).resolve().parents[1]
-PATH = ROOT / "site/static/contracts/api/v1/openapi.json"
+PATH = ROOT / "schemas/api/v1/openapi.json"
 UNEXPOSED = {"getSession", "getOpenApi"}
 
 document = json.loads(PATH.read_text())

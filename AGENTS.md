@@ -24,7 +24,7 @@ Instructions for every coding agent, and every person, working in this repositor
 imsys is the metering point operator specialist of the open utility stack, and its conventions apply:
 
 - **D-018.** Published crates carry no envelope, delivery or daemon shell. `gwa-events` names types and schema URIs only; `gwad` builds every envelope.
-- **CE-1–CE-12** for every CloudEvent: the catalogue in `services/gwad/src/events.rs` sets `dataschema` and classification. Schemas under `site/static/contracts/events/v1/` are closed and versioned in the path.
+- **CE-1–CE-12** for every CloudEvent: the catalogue in `services/gwad/src/events.rs` sets `dataschema` and classification. Schemas under `schemas/events/v1/` are closed and versioned in the path.
 - **G2, G7, G8.** Consumers route by `dataschema`; personal data is classified `confidential`/GDPR; inbound events are accepted only with a configured sender's Standard Webhooks signature, and `erasure@1` is acted on.
 - **No AI in the BSI scope.** No MCP tools and no model on any control or metering path.
 

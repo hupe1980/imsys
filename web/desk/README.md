@@ -19,7 +19,7 @@ For `desk-dev`, start a desk with `gwad ui 127.0.0.1:8080` (no `--desk` needed) 
 
 ## Rules
 
-- **The contract is generated.** `src/api/schema.d.ts` comes from `site/static/contracts/api/v1/openapi.json` with `npm run gen`. Never edit it; `npm run check` fails when it is stale. Every call goes through `src/api/client.ts`.
+- **The contract is generated.** `src/api/schema.d.ts` comes from `schemas/api/v1/openapi.json` with `npm run gen`. Never edit it; `npm run check` fails when it is stale. Every call goes through `src/api/client.ts`.
 - **The desk decides nothing.** Permissions, states and results come from `gwad`; the desk shows them and hides write controls from viewers, but the API enforces them.
 - **Readings stay exact.** Only `src/format.ts` turns a reading or an instant into text, from the coefficient and scale as integers, in UTC.
 - **API text is text.** Render it as React children only; Biome refuses `dangerouslySetInnerHTML`, and the CSP allows no inline script.

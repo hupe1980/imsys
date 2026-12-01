@@ -7,7 +7,7 @@
     uv run scripts/check-events.py                 # schemas and published examples
     uv run scripts/check-events.py captured.json   # also a JSON array of received events
 
-Every schema under site/static/contracts/events/v1 must be valid draft 2020-12,
+Every schema under schemas/events/v1 must be valid draft 2020-12,
 closed (`additionalProperties: false` on every object), and carry its own URL as
 `$id`. Every example must be a complete CloudEvent with the stack's attributes,
 and its `data` must validate against its `dataschema`; an extra or a missing
@@ -27,7 +27,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 
 ROOT = Path(__file__).resolve().parents[1]
-DIR = ROOT / "site/static/contracts/events/v1"
+DIR = ROOT / "schemas/events/v1"
 BASE = "https://hupe1980.github.io/imsys/contracts/events/v1/"
 # The umbrella's contracts checkout; set OUS_CONTRACTS to point elsewhere.
 UMBRELLA = Path(os.environ.get("OUS_CONTRACTS", ROOT.parent / "open-utility-stack/contracts")) / "check.py"
