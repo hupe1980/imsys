@@ -12,7 +12,6 @@ keywords = ["smgw", "cls", "smart-meter", "no-std"]
 categories = ["network-programming", "no-std"]
 
 [features]
-management = ["dep:smgw-sec", "smgw-sec/async-tls", "dep:openssl", "dep:tokio", "dep:httparse", "dep:roxmltree"]
 cls = ["dep:smgw-cls"]
 lmn = ["dep:smgw-lmn", "smgw-lmn/acquisition"]
 lmn-blocking = ["lmn", "smgw-lmn/blocking"]
@@ -22,10 +21,6 @@ wakeup-verify = ["dep:smgw-sec"]
 wakeup-store = ["wakeup-verify", "dep:redb"]
 
 [dependencies]
-openssl = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
-httparse = { version = "1", optional = true }
-roxmltree = { version = "0.21", optional = true }
 smgw-core.workspace = true
 smgw-cls = { workspace = true, optional = true }
 smgw-lmn = { workspace = true, optional = true }

@@ -1,6 +1,6 @@
 +++
-title = "Verify gateway device information"
-description = "Reproduce a published MANAGEMENT example offline and check the evidence for an independent gateway trial."
+title = "Gateway device information and state"
+description = "Verify a gateway's WAN-API device information offline, prepare an independent trial, and decode its clock, security module, firmware and logs."
 weight = 11
 +++
 
@@ -48,3 +48,22 @@ target/debug/xtask device-info lab /private/lab/case.json
 ```
 
 Exit codes are 0 for a passed check, 1 for a failed check and 2 for blocked prerequisites. Preflight checks local file integrity. With every file present, live qualification remains blocked on provider verification and two witnessed gateway associations. Keep private case files in the lab. The preflight emits only public reason codes.
+
+## Decode the gateway's state
+
+`smgw_wan::state` reads the gateway's own objects over WAN-API 2.0.0. `Object::path(device)` gives the `GET` path on the logical device (`<smgw_id>.sm`), and a `decode_*` function opens the answer.
+
+| `Object` | Logical name | Tells the administrator |
+| --- | --- | --- |
+| `TimeSync` | `01005e31803a` | Clock valid, last synchronization, deviation and round trip |
+| `SecurityModule` | `01005e3180a2` | Key references of the root certificates and administrator keys; no key material |
+| `FirmwareUpdate` | `01005e3180a1` | Update process state and the last update's URI |
+| `Meters` | `01005e3180ab` | The wM-Bus meters the gateway sees: address, status, signal strength; install mode |
+| `SystemLog` | `0000636201ff` | System events (vendor, event, sub-event, arguments), oldest first |
+| `CalibrationLog` | `0000636202ff` | Calibration events, in the same form |
+
+Page a log with `LogQuery { from_index, count }`: up to 2,000 entries per answer; pass the next record number to fetch only what is new. A gap in record numbers means the gateway's ring overflowed.
+
+Each decoder refuses a body over the object's bound (16 KiB to 4 MiB), a DTD, an unknown namespace or element, and any logical device other than the commissioned one. No object carries a meter value. The consumer log (`0000636203ff`) has no path: it belongs to the consumer, never the administrator (PP-0073 FDP_ACF.1.4).
+
+`gwad` orders deliveries only. To read state from your own administrator, run the request on the gateway's callback with `CommissionedGateway::exchange` ([build your own administrator](../service-kit/#order-a-delivery)). [State API](../../api/smgw_wan/state/index.html)

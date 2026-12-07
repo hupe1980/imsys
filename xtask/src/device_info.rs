@@ -1,9 +1,9 @@
 //! Offline qualification of the pinned WAN device-information example.
 use crate::device_info_lab;
-use gwa_core::device_info::{XML_MEDIA_TYPE, decode_device_info};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use smgw_wan::device_info::{XML_MEDIA_TYPE, decode_device_info};
 use std::{
     ffi::OsString,
     fs::File,
@@ -12,7 +12,7 @@ use std::{
     process::ExitCode,
 };
 
-const MANIFEST: &str = include_str!("../../crates/gwa-core/tests/fixtures/device-info.json");
+const MANIFEST: &str = include_str!("../../crates/smgw-wan/tests/fixtures/device-info.json");
 const HELP: &str = "\
 Usage: xtask device-info offline OPENAPI.json
        xtask device-info review OPENAPI.json RECEIPT.json REVIEWED_SHA256

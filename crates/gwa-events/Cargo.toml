@@ -7,11 +7,36 @@ edition.workspace = true
 # catalogue should not have to follow imsys' compiler.
 rust-version = "1.85"
 license.workspace = true
-description = "CloudEvents catalogue of the imsys GWA desk: type names, closed schema URIs and data classification"
+description = "CloudEvents of the imsys GWA desk: type names, closed schema URIs, data classification, typed payloads and a strict envelope"
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 keywords = ["smgw", "gwa", "cloudevents", "gdpr", "no-std"]
 categories = ["no-std", "data-structures"]
+include = ["/src", "/examples", "/schemas", "/README.md"]
+
+# With default features the catalogue resolves no other package and builds
+# without the standard library or an allocator.
+[features]
+default = []
+## Typed `data` for every catalogued type.
+serde = ["dep:serde"]
+## Build and open events on cloudevents-kit, with CE-3/5/6/7/10 as required arguments.
+envelope = ["serde", "dep:cloudevents-kit", "dep:serde_json"]
+## The published JSON Schema of each type's `data`.
+schema = []
 
 [dependencies]
+cloudevents-kit = { version = "0.1", default-features = false, features = ["json"], optional = true }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
+serde_json = { version = "1", default-features = false, features = ["alloc"], optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[example]]
+name = "envelope"
+required-features = ["envelope"]

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Abfrage des Status des Security Moduks
+
+GET /smgw/cosem/ldevs/emfc0a12345678.sm/objects/01005e3180a2
+GET /smgw/cosem/ldevs/<SMGW-ID>.sm/objects/01005e3180a2
+
+Der Status umfasst die Zertifikate, die im SM vorhanden sind als Array.
+-->
+<sm:object class_id="32783" class_version="1"
+	id="01005e3180a2.emfc0a12345678.sm" 
+	xmlns:sm="urn:k461-dke-de:security_module-1"
+	xmlns:xs="http://www.w3.org/2001/XMLSchema" 
+	xmlns:cox="urn:k461-dke-de:extension-1">
+	<sm:attributes>
+		<cox:logical_name>01005e3180a2.emfc0a12345678.sm</cox:logical_name>
+		<sm:root_certificates>
+			<sm:root_certificate>
+				<cox:keyRef>11</cox:keyRef>
+				<cox:certificate>114467feda</cox:certificate>
+			</sm:root_certificate>
+			<sm:root_certificate>
+				<cox:keyRef>12</cox:keyRef>
+				<cox:certificate>114467feda</cox:certificate>
+			</sm:root_certificate>
+		</sm:root_certificates>
+		<sm:gwa_keys>
+			<sm:gwa_key>
+				<cox:keyRef>13</cox:keyRef>
+				<cox:key>114467feda</cox:key>
+			</sm:gwa_key>
+			<sm:gwa_key>
+				<cox:keyRef>14</cox:keyRef>
+				<cox:key>114467feda</cox:key>
+			</sm:gwa_key>
+		</sm:gwa_keys>
+		<!-- Die Bedeutung von sm_state ist noch unbekannt. Das Element ist auch optional. -->
+		<sm:sm_state>
+			<sm:ext_auth>true</sm:ext_auth>
+			<sm:manufacture_specific>114467feda</sm:manufacture_specific>
+		</sm:sm_state>
+	</sm:attributes>
+</sm:object>

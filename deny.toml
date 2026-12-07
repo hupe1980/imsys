@@ -32,12 +32,12 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 
-# One rustls provider for the whole workspace: ring (sqlx, reqwest, cls-eedi). It
-# cross-builds without CMake, and two providers would make rustls panic at the first
-# handshake unless a default is installed.
+# One rustls provider for the whole workspace: aws-lc-rs, the stack's choice, with
+# hybrid ML-KEM key exchange (rustls deprecated ring for lacking post-quantum key
+# exchange). Two providers would make rustls panic at the first handshake unless a
+# default is installed. No bare-metal crate links rustls.
 deny = [
-    { crate = "aws-lc-rs", reason = "the workspace uses ring as its only rustls provider" },
-    { crate = "aws-lc-sys", reason = "the workspace uses ring as its only rustls provider" },
+    { crate = "ring", reason = "the workspace uses aws-lc-rs as its only rustls provider" },
 ]
 
 [advisories]

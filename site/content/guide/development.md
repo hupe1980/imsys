@@ -1,6 +1,6 @@
 +++
 title = "Build and troubleshoot"
-description = "Diagnose fixture, handshake, and bridge errors. Build and preview the guide and all seven Rust API references locally."
+description = "Diagnose fixture, handshake and bridge errors, run the workspace checks, work on the desk, and build this site with its seven Rust API references."
 weight = 7
 +++
 
@@ -23,7 +23,7 @@ weight = 7
 ```sh
 just db-up    # optional: a loopback PostgreSQL the GWA tests reuse
 just lint     # formatting, bare-metal builds, clippy, event and OpenAPI contracts, cargo deny, desk check
-just test     # workspace tests, doctests, wake-up replay and the three-process run
+just test     # workspace tests, doctests, wake-up replay, the four-process exchange and the restore drill
 just ci       # lint, test, the examples and the site
 ```
 
@@ -76,4 +76,4 @@ just serve        # or: just serve 8001
 
 Open `http://127.0.0.1:8000/`. Zola reloads the browser when you edit a guide, template or stylesheet. After a Rust API change, press Ctrl-C and restart the preview to rebuild rustdoc.
 
-`just site` builds and checks the publishable site in `target/site/`, including every schema URL the events and the OpenAPI document name. [Core API](../../api/smgw_core/index.html) · [Security API](../../api/smgw_sec/index.html) · [LMN API](../../api/smgw_lmn/index.html) · [Gateway API](../../api/smgw/index.html) · [CLS API](../../api/smgw_cls/index.html) · [GWA API](../../api/gwa_core/index.html)
+`just site` builds and checks the publishable site in `target/site/`, including every schema URL the events and the OpenAPI document name. [Core API](../../api/smgw_core/index.html) · [Security API](../../api/smgw_sec/index.html) · [LMN API](../../api/smgw_lmn/index.html) · [Gateway API](../../api/smgw/index.html) · [CLS API](../../api/smgw_cls/index.html) · [WAN API](../../api/smgw_wan/index.html) · [Meter API](../../api/mme/index.html)

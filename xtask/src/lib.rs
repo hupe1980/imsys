@@ -26,6 +26,10 @@ enum Purpose {
     Authority(u32),
     Client,
     Server,
+    /// A gateway's content signature key (CMS SignedData).
+    Signature,
+    /// An EMT's content encryption key (CMS EnvelopedData, ECDH key agreement).
+    Encryption,
 }
 
 struct Identity {
@@ -112,6 +116,20 @@ fn issue_certificate(
                 .build(&cert.x509v3_context(parent, None))?;
             cert.append_extension(san)?;
         }
+        Purpose::Signature => {
+            cert.append_extension(BasicConstraints::new().critical().build()?)?;
+            cert.append_extension(
+                KeyUsage::new()
+                    .critical()
+                    .digital_signature()
+                    .non_repudiation()
+                    .build()?,
+            )?;
+        }
+        Purpose::Encryption => {
+            cert.append_extension(BasicConstraints::new().critical().build()?)?;
+            cert.append_extension(KeyUsage::new().critical().key_agreement().build()?)?;
+        }
     }
     cert.sign(signer, MessageDigest::sha256())?;
     Ok(cert.build())
@@ -144,7 +162,7 @@ fn issue_leg(
     epoch: i64,
     manifest: &mut String,
     server_key: Option<&PKeyRef<Public>>,
-) -> Result<()> {
+) -> Result<Identity> {
     let dir = base.join(leg);
     fs::create_dir(&dir)?;
     let root = issue(
@@ -160,7 +178,7 @@ fn issue_leg(
         epoch,
     )?;
     let intermediate = ca.cert.to_pem()?;
-    let isolated = leg == "management";
+    let isolated = matches!(leg, "management" | "delivery");
     let anchor = root.cert.to_pem()?;
     if isolated {
         for role in [client, server] {
@@ -217,6 +235,39 @@ fn issue_leg(
             fingerprint(&cert)?
         )?;
     }
+    Ok(ca)
+}
+
+/// The keys of INFO-REPORT content: the gateway signs with `sig`, the EMT
+/// decrypts with `enc`. Each side holds only its own key and the other's
+/// certificate, as commissioned with it.
+fn issue_content_keys(dir: &Path, ca: &Identity, epoch: i64) -> Result<()> {
+    let signer = issue(
+        "smgw content signature",
+        Purpose::Signature,
+        Some(ca),
+        epoch,
+    )?;
+    let decrypter = issue(
+        "emt content encryption",
+        Purpose::Encryption,
+        Some(ca),
+        epoch,
+    )?;
+    let gateway = dir.join("smgw");
+    let emt = dir.join("emt");
+    write_private(
+        &gateway.join("sig.key.pem"),
+        &signer.key.private_key_to_pem_pkcs8()?,
+    )?;
+    fs::write(gateway.join("sig.pem"), signer.cert.to_pem()?)?;
+    fs::write(gateway.join("emt.enc.pem"), decrypter.cert.to_pem()?)?;
+    write_private(
+        &emt.join("enc.key.pem"),
+        &decrypter.key.private_key_to_pem_pkcs8()?,
+    )?;
+    fs::write(emt.join("enc.pem"), decrypter.cert.to_pem()?)?;
+    fs::write(emt.join("gateway.sig.pem"), signer.cert.to_pem()?)?;
     Ok(())
 }
 
@@ -290,6 +341,17 @@ fn generate_with_public_key(out: &Path, server_key: Option<&PKeyRef<Public>>) ->
         &mut manifest,
         None,
     )?;
+    // The gateway's INFO-REPORT channel to the EMT that receives its readings.
+    let delivery = issue_leg(
+        stage.path(),
+        "delivery",
+        "smgw",
+        "emt",
+        epoch,
+        &mut manifest,
+        None,
+    )?;
+    issue_content_keys(&stage.path().join("delivery"), &delivery, epoch)?;
     // The administrator signs wake-ups independently of either TLS identity.
     let management = stage.path().join("management");
     let group = EcGroup::from_curve_name(Nid::BRAINPOOL_P256R1)?;

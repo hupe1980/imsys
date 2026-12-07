@@ -157,7 +157,7 @@ export function Gateway({ recipient, query }: { recipient: string; query: URLSea
                 <code key="m">{g.installation.metering_point}</code>
               ) : (
                 <span key="m" className="text-muted">
-                  Not bound. Read events will name only the gateway.
+                  Not bound. Delivery events will name only the gateway.
                 </span>
               ),
             ],
@@ -176,12 +176,12 @@ export function Gateway({ recipient, query }: { recipient: string; query: URLSea
           ]}
         />
         <Actions>
-          <ActionLink href={link("queue", { recipient, from })}>
-            Read queue for this gateway
+          <ActionLink href={link("orders", { recipient, from })}>
+            Orders for this gateway
           </ActionLink>
           {user.writable && g.active ? (
             <ActionLink tone="primary" href={link("new", { recipient, from })}>
-              New read
+              New order
             </ActionLink>
           ) : null}
         </Actions>

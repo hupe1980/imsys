@@ -44,8 +44,8 @@ export async function render(page) {
         "Commissioned recipient " + c.recipient,
       ) +
       `<section class="instrument"><div class="label">Wake-up reception</div><div class="metric">${g.paused ? "Paused" : "Listening"}</div>
-    <div class="flow"><div class="node"><strong>GWA callback</strong><small>${esc(c.callback)}</small></div><span class="flow-arrow">↔</span><div class="node"><strong>Gateway wake-up</strong><small>${esc(c.udp)}</small></div><span class="flow-arrow">↔</span><div class="node"><strong>LMN meter · ${esc(c.protocol)}</strong><small>${esc(c.meter)}</small></div></div></section>
-    <div class="grid"><section class="panel"><div class="panel-head"><h2>Reception control</h2></div><p class="control-note">${g.paused ? "Incoming wake-ups are being discarded." : "Pausing drops incoming wake-ups. An active read can finish."}</p><button id="reception">${g.paused ? "Resume" : "Pause"} reception</button></section>
+    <div class="flow"><div class="node"><strong>GWA callback</strong><small>${esc(c.callback)}</small></div><span class="flow-arrow">↔</span><div class="node"><strong>Gateway wake-up</strong><small>${esc(c.udp)}</small></div><span class="flow-arrow">↔</span><div class="node"><strong>LMN meter · ${esc(c.protocol)}</strong><small>${esc(c.meter)}</small></div><span class="flow-arrow">→</span><div class="node"><strong>EMT · INFO-REPORT</strong><small>${esc(c.emt)}</small></div></div></section>
+    <div class="grid"><section class="panel"><div class="panel-head"><h2>Reception control</h2></div><p class="control-note">${g.paused ? "Incoming wake-ups are being discarded." : "Pausing drops incoming wake-ups. An active order can finish."}</p><button id="reception">${g.paused ? "Resume" : "Pause"} reception</button></section>
     <section class="panel"><div class="panel-head"><h2>Last activity</h2><a href="#events">Event journal →</a></div>${facts(
       [
         ["Phase", esc(g.phase)],
@@ -57,7 +57,7 @@ export async function render(page) {
       ["Reference time (UTC)", "Import (Wh)"],
       g.records.map((r) => [utc(r.utc), esc(energy(r.coefficient, r.scale))]),
       g.window === null
-        ? "Dispatch a read from the GWA to see its meter response."
+        ? "Dispatch an order from the GWA to see what the gateway delivers to its EMT."
         : "The meter returned no records for this window.",
     )}</section>`,
     bind() {

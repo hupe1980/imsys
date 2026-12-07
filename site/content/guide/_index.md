@@ -1,9 +1,15 @@
 +++
 title = "Developer guide"
-description = "Choose a metering, transport, or control task. Each guide includes a runnable example and the matching Rust API."
+description = "Task guides for imsys: run and deploy the gwad desk, publish events, build your own administrator, and use the TAF, LMN, CLS and WAN crates."
 template = "guide.html"
 page_template = "topic.html"
 sort_by = "weight"
 +++
 
-Start with the [gateway read walkthrough](services/) to run all three processes. For an employee deployment, use [workforce sign-in](workforce/). To connect other platforms, publish [events and erasure](events/) and submit reads through the [REST API](api/). For protocol integration, [verify gateway device information](device-info/) against the published WAN example.
+| To | Start with |
+| --- | --- |
+| Run the administrator, gateway, meter and EMT | [Order and delivery walkthrough](services/) |
+| Deploy, back up and restore `gwad` | [Operations](operations/) · [Workforce sign-in](workforce/) |
+| Connect another platform | [REST API](api/) · [Events and erasure](events/) |
+| Build your own administrator | [smgw-wan and gwa-service](service-kit/) |
+| Check a real gateway's WAN answers | [Device information and state](device-info/) |

@@ -31,7 +31,13 @@ pub(super) async fn check(
     )
     .await?;
     let job = admin
-        .submit(&format!("{key}-receipt"), recipient, Some(1), window)
+        .submit(
+            &format!("{key}-receipt"),
+            recipient,
+            Some(1),
+            Kind::Historic,
+            window,
+        )
         .await?;
     let one = employee(&mut admin, &format!("{key}-a"), recipient, true).await?;
     let two = employee(&mut admin, &format!("{key}-b"), recipient, true).await?;
@@ -59,7 +65,13 @@ pub(super) async fn check(
         .execute(&mut *clock_write)
         .await?;
     let simultaneous = desk
-        .submit(&format!("{key}-clock-overlap"), recipient, Some(1), window)
+        .submit(
+            &format!("{key}-clock-overlap"),
+            recipient,
+            Some(1),
+            Kind::Historic,
+            window,
+        )
         .await?;
     assert!(matches!(
         desk.accept_dispatch(simultaneous.id, 0, &listeners).await?,
@@ -187,8 +199,8 @@ pub(super) async fn check(
         .await?;
     sqlx::query(
         "WITH jobs AS (
-            INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,first_utc,created_by)
-            SELECT j.gateway_id,j.revision,j.peer_pin,j.first_utc,$2 FROM gwad.jobs j,
+            INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,kind,first_utc,created_by)
+            SELECT j.gateway_id,j.revision,j.peer_pin,j.kind,j.first_utc,$2 FROM gwad.jobs j,
               generate_series(1, 999-(SELECT count(*) FROM gwad.dispatch_receipts
                 WHERE state IN ('queued','running','retry_wait'))) WHERE j.id=$1 RETURNING id)
          INSERT INTO gwad.dispatch_receipts(job_id,number,employee,employee_label,issuance_id)
@@ -200,10 +212,22 @@ pub(super) async fn check(
     .execute(&mut admin.db)
     .await?;
     let left = admin
-        .submit(&format!("{key}-cap-a"), recipient, Some(1), window)
+        .submit(
+            &format!("{key}-cap-a"),
+            recipient,
+            Some(1),
+            Kind::Historic,
+            window,
+        )
         .await?;
     let right = admin
-        .submit(&format!("{key}-cap-b"), recipient, Some(1), window)
+        .submit(
+            &format!("{key}-cap-b"),
+            recipient,
+            Some(1),
+            Kind::Historic,
+            window,
+        )
         .await?;
     let mut second_desk = Store::connect(url).await?.acting_as(&reviewer);
     let (left, right) = tokio::join!(

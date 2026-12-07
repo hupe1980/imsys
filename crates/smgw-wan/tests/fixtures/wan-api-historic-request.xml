@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Abfrage von historischen Werten aus TAF15 (hier Tageswerte)
+
+POST /smgw/cosem/ldevs/taf15id.sm/objects/01005e31802F/methods/requestHistoricMeterReadings
+POST /smgw/cosem/ldevs/<TAF-ID>.sm/objects/01005e31802F/methods/requestHistoricMeterReadings
+
+Die Attribute class_id und class_version entsprechen denen aus der IC Abstract TR Tafbase
+-->
+<tafb:requestHistoricMeterReadings_params class_id="32784" class_version="1"
+                       id="01005e31802F.taf15id.sm"
+                       xmlns:tafb="urn:k461-dke-de:tafbase-1"
+                       xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                       xmlns:cox="urn:k461-dke-de:extension-1">
+    <!--
+    der Wert von start_date muss vor end_date liegen
+    -->
+    <tafb:start_date>2026-01-01T00:00:00</tafb:start_date>
+    <tafb:end_date>2026-12-31T00:00:00</tafb:end_date>
+</tafb:requestHistoricMeterReadings_params>

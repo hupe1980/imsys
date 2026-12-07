@@ -76,7 +76,7 @@ async function keyboard(page, target) {
   throw Error("Action unavailable by keyboard");
 }
 
-async function openLogin(browser, role, destination = "#queue") {
+async function openLogin(browser, role, destination = "#orders") {
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   page.on("response", trace);
@@ -97,9 +97,9 @@ async function openLogin(browser, role, destination = "#queue") {
   return { ctx, page };
 }
 
-async function login(browser, role, destination = "#queue") {
+async function login(browser, role, destination = "#orders") {
   const { ctx, page } = await openLogin(browser, role, destination);
-  const heading = role === "empty" ? "No gateways assigned" : "Read queue";
+  const heading = role === "empty" ? "No gateways assigned" : "Orders";
   try {
     await page.getByRole("heading", { name: heading, exact: true }).waitFor();
   } catch (error) {
@@ -172,31 +172,32 @@ function iam(action) {
   );
 }
 async function verify(browser) {
-  checkpoint = "Organization sign-in and bookmarked read queue";
-  const operator = await login(browser, "dispatcher", "#queue?state=pending");
+  checkpoint = "Organization sign-in and bookmarked orders";
+  const operator = await login(browser, "dispatcher", "#orders?state=pending");
   const { page, cookie, headers } = operator;
   const user = users.dispatcher;
   await page.getByText(user.label + " · Dispatcher", { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 840 });
   assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
-  await keyboard(page, page.getByRole("link", { name: /New read/ }));
-  await page.getByRole("heading", { name: "New read", exact: true }).waitFor();
+  await keyboard(page, page.getByRole("link", { name: /New order/ }));
+  await page.getByRole("heading", { name: "New order", exact: true }).waitFor();
   assert.equal(
     await page.getByLabel("Commissioned gateway").inputValue(),
     north,
   );
-  await keyboard(page, page.getByRole("button", { name: "Queue read" }));
-  await page.getByRole("heading", { name: /^Read #\d+$/ }).waitFor();
-  const id = new URL(page.url()).hash.match(/^#job\/(\d+)/)[1];
+  await keyboard(page, page.getByRole("button", { name: "Place order" }));
+  await page.getByRole("heading", { name: /^Order #\d+$/ }).waitFor();
+  const id = new URL(page.url()).hash.match(/^#order\/(\d+)/)[1];
   const prior = JSON.parse(
-    (await request("GET", "/api/v1/reads/" + id, cookie)).text,
+    (await request("GET", "/api/v1/orders/" + id, cookie)).text,
   );
   assert.equal(prior.created_by_id, user.id);
   assert.equal(prior.created_by, user.label);
-  const newJob = {
+  const newOrder = {
     client_reference: "shift-acceptance",
     recipient: north,
     revision: 1,
+    kind: "historic",
     window_start: 0,
   };
   // REF-3: the reference travels in the body and in Idempotency-Key.
@@ -209,14 +210,14 @@ async function verify(browser) {
     { ...headers, Origin: "https://unrelated.example" },
   ]) {
     assert.equal(
-      (await request("POST", "/api/v1/reads", cookie, bad, newJob)).status,
+      (await request("POST", "/api/v1/orders", cookie, bad, newOrder)).status,
       403,
     );
   }
   assert.equal(
     (
-      await request("POST", "/api/v1/reads", cookie, keyed(headers), {
-        ...newJob,
+      await request("POST", "/api/v1/orders", cookie, keyed(headers), {
+        ...newOrder,
         recipient: south,
       })
     ).status,
@@ -227,21 +228,21 @@ async function verify(browser) {
     other.cookie !== cookie && other.principal.csrf !== operator.principal.csrf,
   );
   assert.equal(
-    (await request("POST", "/api/v1/reads", cookie, other.headers, newJob)).status,
+    (await request("POST", "/api/v1/orders", cookie, other.headers, newOrder)).status,
     403,
   );
   provision("rename", user.id, users.viewer.label);
-  const renamed = await request("POST", "/api/v1/reads", cookie, keyed(headers), newJob);
+  const renamed = await request("POST", "/api/v1/orders", cookie, keyed(headers), newOrder);
   assert.equal(renamed.status, 201);
   assert.equal(JSON.parse(renamed.text).created_by, users.viewer.label);
   assert.equal(JSON.parse(renamed.text).created_by_id, user.id);
   let history = JSON.parse(
-    (await request("GET", "/api/v1/reads/" + id, cookie)).text,
+    (await request("GET", "/api/v1/orders/" + id, cookie)).text,
   );
   assert.equal(history.created_by, user.label);
 
   checkpoint = "Viewer, empty scope, unbound identity and failed login";
-  const viewer = await login(browser, "viewer", "#queue?state=pending");
+  const viewer = await login(browser, "viewer", "#orders?state=pending");
   const routes = JSON.parse(
     (await request("GET", "/api/v1/gateways", viewer.cookie)).text,
   );
@@ -251,19 +252,19 @@ async function verify(browser) {
   );
   assert.equal(
     (
-      await request("POST", "/api/v1/reads", viewer.cookie, viewer.headers, {
-        ...newJob,
+      await request("POST", "/api/v1/orders", viewer.cookie, viewer.headers, {
+        ...newOrder,
         recipient: south,
       })
     ).status,
     403,
   );
   assert.equal(
-    (await request("GET", "/api/v1/reads/" + id, viewer.cookie)).status,
+    (await request("GET", "/api/v1/orders/" + id, viewer.cookie)).status,
     404,
   );
   assert.equal(
-    await viewer.page.getByRole("link", { name: /New read/ }).count(),
+    await viewer.page.getByRole("link", { name: /New order/ }).count(),
     0,
   );
   const empty = await login(browser, "empty");
@@ -299,11 +300,11 @@ async function verify(browser) {
   assert.equal(new URL(denied.page.url()).search, "");
   await denied.ctx.close();
 
-  checkpoint = "Logout, accepted read authorization and offboarding";
+  checkpoint = "Logout, accepted order authorization and offboarding";
   // Closing a desk session must leave its durable dispatch decision intact.
   const dispatch = await request(
     "POST",
-    "/api/v1/reads/" + id + "/dispatches",
+    "/api/v1/orders/" + id + "/dispatches",
     other.cookie,
     other.headers,
     { after: 0 },
@@ -318,7 +319,7 @@ async function verify(browser) {
     (await request("GET", "/api/v1/session", other.cookie)).status,
     401,
   );
-  history = JSON.parse((await request("GET", "/api/v1/reads/" + id, cookie)).text);
+  history = JSON.parse((await request("GET", "/api/v1/orders/" + id, cookie)).text);
   assert(["queued", "running", "retry_wait"].includes(history.receipt.state));
   assert.equal(history.receipt.employee_id, user.id);
   assert.equal(history.receipt.employee, users.viewer.label);
@@ -334,10 +335,10 @@ async function verify(browser) {
       (
         await request(
           "POST",
-          "/api/v1/reads",
+          "/api/v1/orders",
           previous.cookie,
           previous.headers,
-          newJob,
+          newOrder,
         )
       ).status,
       401,
@@ -383,7 +384,7 @@ async function verify(browser) {
       (
         await request(
           "GET",
-          "/api/v1/reads/" + id + "/dispatches/1",
+          "/api/v1/orders/" + id + "/dispatches/1",
           reenabled.cookie,
         )
       ).text,

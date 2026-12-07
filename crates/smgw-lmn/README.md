@@ -1,6 +1,6 @@
 # smgw-lmn
 
-Read meters on the Local Metrological Network into a bounded `smgw_core::taf15::Profile`. Every importer runs without an allocator or OS. It binds each value to the commissioned meter and register, keeps the exact decimal value, and changes nothing when it rejects an answer.
+`smgw-lmn` reads meters on a smart meter gateway's Local Metrological Network (LMN) over DLMS/COSEM, SML or wireless M-Bus/OMS into a bounded `smgw_core::taf15::Profile`, for gateway firmware and simulators. Every importer runs without an allocator or OS. It binds each value to the commissioned meter and register, keeps the exact decimal value, and changes nothing when it rejects an answer.
 
 | Protocol | Feature | Entry point | Typical meter |
 | --- | --- | --- | --- |
@@ -43,4 +43,4 @@ The two backfill examples fill a missing quarter-hour, count duplicates and reje
 
 Run `cargo run --locked -p mme-sim -- --protocol sml --interactive` to advance an SML meter independently of the gateway. [Stateful meter walkthrough](https://hupe1980.github.io/imsys/guide/services/#measure-during-a-gateway-outage)
 
-Licensed under MIT OR Apache-2.0.
+MSRV 1.90. Licensed under MIT OR Apache-2.0.

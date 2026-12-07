@@ -1,4 +1,5 @@
-"""Exercise the GWA backend and two device simulators on loopback with a private, disposable PKI."""
+"""Exercise the GWA backend, the gateway and meter simulators and the EMT on loopback with a
+private, disposable PKI."""
 
 from contextlib import ExitStack
 import json
@@ -18,7 +19,7 @@ from urllib.request import Request, urlopen
 import time
 
 from commissioning import commission, leaf_pin, upsert, write_policy
-from dispatch_fixture import api, submit as submit_read, until
+from dispatch_fixture import api, submit as submit_order, until
 from event_fixture import Subscriber, new_key, post
 from service_build import build
 
@@ -57,6 +58,16 @@ class Service:
                 return line[len(prefix):]
         raise RuntimeError(f"{self.name} did not report {prefix!r}: {self.log}")
 
+    def lines(self, count):
+        """The next `count` lines, which must already be on their way."""
+        taken = []
+        while len(taken) < count:
+            line = self.events.get(timeout=15)
+            if line is None:
+                raise RuntimeError(f"{self.name} stopped: {self.log}")
+            taken.append(line)
+        return taken
+
     def finish(self, expected=0):
         status = self.process.wait(timeout=15)
         self.reader.join()
@@ -81,16 +92,45 @@ def address(text):
     return host, int(port)
 
 
-def check_profile(job, seconds, measured_offset=2):
-    """DLMS rows carry a measurement two seconds after the grid time. SML rows do not."""
-    job.finish()
+def deliveries(emt):
+    """Every delivery the EMT reported: (header without the duplicate flag, records, flag)."""
+    found = []
+    for i, line in enumerate(emt.log):
+        if line.startswith("RECEIVED gateway="):
+            head, flag = line.rsplit(" duplicate=", 1)
+            count = int(re.search(r" records=(\d+)", head)[1])
+            found.append((head, tuple(emt.log[i + 1:i + 1 + count]), flag == "true"))
+    return found
+
+
+def delivered(emt, seconds, measured_offset=2, duplicate=None):
+    """The EMT's next delivery, with exact values. DLMS rows carry a measurement two
+    seconds after the grid time. SML rows do not. The EMT keeps a delivery once by its
+    content: only the first of identical deliveries is new (SR-003)."""
+    header = emt.until("RECEIVED gateway=")
+    count = int(re.search(r" records=(\d+) ", header)[1])
     expected = [
         f"RECORD reference_utc={t} measured_utc={t + measured_offset} coefficient={12340 + t // 60} scale=-1 status=1"
         for t in seconds
     ]
-    actual = [line for line in job.log if line.startswith("RECORD ")]
-    if actual != expected or f"PROFILE records={len(expected)}" not in job.log:
-        raise RuntimeError(f"unexpected profile: {job.log}")
+    records = emt.lines(count)
+    if records != expected:
+        raise RuntimeError(f"unexpected delivery: {emt.log}")
+    head, flag = ("RECEIVED gateway=" + header).rsplit(" duplicate=", 1)
+    same = [d for d in deliveries(emt) if d[:2] == (head, tuple(records))]
+    if [d[2] for d in same] != [False] + [True] * (len(same) - 1):
+        raise RuntimeError(f"the EMT kept identical deliveries more than once: {same}")
+    if duplicate is not None and (flag == "true") != duplicate:
+        raise RuntimeError(f"expected duplicate={duplicate}: {header}")
+
+
+def accepted(job):
+    """`gwad run` reports the gateway's acceptance and never a value (TR-03109-1 §2.2.3)."""
+    job.finish()
+    if not any(re.fullmatch(r"ORDER id=\d+ kind=\w+ state=accepted revision=\d+", l) for l in job.log):
+        raise RuntimeError(f"order not accepted: {job.log}")
+    if any(l.startswith(("RECORD", "PROFILE")) for l in job.log):
+        raise RuntimeError(f"values reached the administrator: {job.log}")
 
 
 def run(bins, work, stack):
@@ -111,6 +151,9 @@ def run(bins, work, stack):
     prefix = uuid.uuid4().hex
     recipient = f"0e54535401{int(prefix[:12], 16) % 100_000_000:08x}"
     bundle = pki / "management/gwa"
+    # The metering data system the gateway delivers to; the only holder of values.
+    emt = Service(stack, bins["emt-sim"], "serve", pki / "delivery/emt", AUTO, recipient)
+    emt_address = emt.until("READY emt-sim tcp=")
 
     def command(*args, expected=0):
         result = subprocess.run([bins["gwad"], *args], text=True, capture_output=True,
@@ -134,7 +177,7 @@ def run(bins, work, stack):
 
     def submit(key, *options):
         output = command("submit", prefix + key, recipient, *options).stdout
-        match = re.fullmatch(r"JOB id=([1-9][0-9]*) state=pending revision=1\n", output)
+        match = re.fullmatch(r"ORDER id=([1-9][0-9]*) kind=historic state=pending revision=1\n", output)
         if match is None:
             raise RuntimeError(f"unexpected submit result: {output}")
         return match[1]
@@ -146,15 +189,16 @@ def run(bins, work, stack):
         return child, datagram
 
     def gateway(credentials=pki, lmn=None, protocol="dlms"):
+        # The management identity rolls over; the delivery identity stays with the EMT's commissioning.
         child = Service(stack, bins["smgw-sim"], "serve", credentials / "management/smgw",
-                        work / "replay.redb", AUTO, callback, lmn or meter_address, recipient,
-                        "--meter-protocol", protocol)
+                        pki / "delivery/smgw", work / "replay.redb", AUTO, callback,
+                        lmn or meter_address, emt_address, recipient, "--meter-protocol", protocol)
         return child, address(child.until("READY smgw-sim udp="))
 
     first_meter, meter_address = meter(AUTO, "gap", 1500)
     first_id = submit("initial")
     conflict = command("submit", prefix + "initial", recipient, "--window-start", "900", expected=1)
-    if "already names a read" not in conflict.stderr:
+    if "already names an order" not in conflict.stderr:
         raise RuntimeError(f"expected an idempotency conflict: {conflict.stderr}")
     # Replace material behind the approved handle while keeping its original pin.
     wrong = json.loads(policy.read_text())
@@ -167,13 +211,13 @@ def run(bins, work, stack):
     interrupted, first_packet = job(first_id)
     # Lookups and duplicate submissions are safe while another process owns dispatch.
     if first_id != submit("initial"):
-        raise RuntimeError("duplicate submission created a second job")
+        raise RuntimeError("duplicate submission created a second order")
     contender = command("run", first_id, expected=1)
     if "worker" not in contender.stderr.lower() or "READY" in contender.stdout:
         raise RuntimeError(f"expected a busy worker: {contender}")
     busy = command("supersede", first_id, "2", "--reason", "scheduled renewal", expected=1)
     if "worker" not in busy.stderr:
-        raise RuntimeError("superseded a job during active dispatch")
+        raise RuntimeError("superseded an order during active dispatch")
     retire = work / "retire.manifest.json"
     retire.write_text(json.dumps([{"op": "retire", "recipient": recipient}]))
     retire_review = work / "retire.review.json"
@@ -188,22 +232,25 @@ def run(bins, work, stack):
     first_meter.until("PROFILE-READ")
     interrupted.process.kill()
     interrupted.process.wait(timeout=3)
-    if command("get", first_id).stdout != f"JOB id={first_id} state=pending revision=1\n":
-        raise RuntimeError("interrupted job did not reopen as pending")
-    # This read reached the meter before the GWA died. It may have taken effect.
+    if command("get", first_id).stdout != f"ORDER id={first_id} kind=historic state=pending revision=1\n":
+        raise RuntimeError("interrupted order did not reopen as pending")
+    # This order reached the meter before the GWA died. The gateway delivered to the
+    # EMT; only its answer to the GWA was lost.
     device.until("METER inserted=2 duplicates=0")
+    delivered(emt, [0, 1800])
     resumed, packet = job(first_id)
     if int.from_bytes(packet[12:20], "little", signed=True) <= int.from_bytes(
         first_packet[12:20], "little", signed=True
     ):
-        raise RuntimeError("resumed job reused an outgoing wake-up timestamp")
+        raise RuntimeError("resumed order reused an outgoing wake-up timestamp")
     relay.sendto(packet, udp)
     first_meter.until("PROFILE-READ")
-    check_profile(resumed, [0, 1800])
+    accepted(resumed)
     device.until("METER inserted=0 duplicates=2")
+    delivered(emt, [0, 1800], duplicate=True)
     completed = command("get", first_id).stdout
-    if completed.splitlines() != resumed.log[resumed.log.index(f"JOB id={first_id} state=completed revision=1"):]:
-        raise RuntimeError("persisted result differs from the authenticated read")
+    if completed.splitlines() != resumed.log[resumed.log.index(f"ORDER id={first_id} kind=historic state=accepted revision=1"):]:
+        raise RuntimeError("persisted outcome differs from the gateway's answer")
     if command("submit", prefix + "initial", recipient).stdout != completed:
         raise RuntimeError("resubmitting a completed request changed its outcome")
     # Reserve a TCP port to prove terminal run returns without binding it.
@@ -213,7 +260,7 @@ def run(bins, work, stack):
         busy.listen()
         if command("run", first_id).stdout != completed:
             raise RuntimeError("terminal rerun changed the committed result")
-    print(f"Resumed job {first_id} after killing gwad. Its two records survived reopen.", flush=True)
+    print(f"Resumed order {first_id} after killing gwad. The EMT recognised the re-delivery of its two records.", flush=True)
 
     failed_id = submit("outage")
     failed, packet = job(failed_id)
@@ -221,27 +268,30 @@ def run(bins, work, stack):
     first_meter.until("PROFILE-READ")
     first_meter.stop()
     failed.finish(expected=1)
-    if "gwad: gateway could not read its commissioned meter" not in failed.log:
+    if "gwad: the gateway refused the order (TST.1.0)" not in failed.log:
         raise RuntimeError(f"expected an unavailable meter: {failed.log}")
     if command("get", failed_id).stdout.splitlines() != [
-        f"JOB id={failed_id} state=failed revision=1", "ERROR meter-unavailable",
+        f"ORDER id={failed_id} kind=historic state=failed revision=1",
+        "REFUSED reason=meter-unavailable refusal=TST.1.0",
     ]:
         raise RuntimeError("authenticated outage was not preserved")
-    print("Stopping the meter during its read recorded a terminal meter outage.", flush=True)
+    print("Stopping the meter during its read recorded the gateway's refusal.", flush=True)
 
     filled_meter, _ = meter(meter_address, "filled")
     recovered_id = submit("backfill")
     recovered, packet = job(recovered_id)
     relay.sendto(packet, udp)
-    check_profile(recovered, [0, 900, 1800])
+    accepted(recovered)
     device.until("METER inserted=1 duplicates=2")
-    print("Recovered slot 900 at 1235.5 Wh and retained both earlier readings.", flush=True)
+    delivered(emt, [0, 900, 1800])
+    print("The EMT received slot 900 at 1235.5 Wh with both earlier readings.", flush=True)
 
     shifted_id = submit("shifted", "--window-start", "900")
     shifted, packet = job(shifted_id)
     relay.sendto(packet, udp)
-    check_profile(shifted, [900, 1800])
-    print("Read and persisted the commissioned window starting at UTC 900.", flush=True)
+    accepted(shifted)
+    delivered(emt, [900, 1800])
+    print("Ordered the window starting at UTC 900; the gateway delivered it to the EMT.", flush=True)
 
     device.stop()
     with socket.socket() as observer:
@@ -270,11 +320,12 @@ def run(bins, work, stack):
     sml_job, packet = job(submit("sml"))
     relay.sendto(packet, sml_udp)
     sml_meter.until("PROFILE-READ")
-    check_profile(sml_job, [0, 900, 1800], measured_offset=0)
+    accepted(sml_job)
     sml_gateway.until("METER inserted=3 duplicates=0")
+    delivered(emt, [0, 900, 1800], measured_offset=0)
     sml_gateway.stop()
     sml_meter.stop()
-    print("Read the same three quarter-hours from an SML meter through the GWA callback.")
+    print("Delivered the same three quarter-hours from an SML meter to the EMT.")
 
     original = submit("rotation", "--window-start", "900")
     reason = 'renewal of "metering" leaf'
@@ -292,25 +343,27 @@ def run(bins, work, stack):
     (work / "held.json").rename(policy)
     action = ("supersede", original, "2", "--reason", reason)
     successor = command(*action).stdout
-    match = re.fullmatch(rf"JOB id=([1-9][0-9]*) state=pending revision=2\nORIGIN predecessor={original}\n", successor)
+    match = re.fullmatch(rf"ORDER id=([1-9][0-9]*) kind=historic state=pending revision=2\nORIGIN predecessor={original}\n", successor)
     if match is None or command(*action).stdout != successor:
         raise RuntimeError("rollover did not return one linked successor")
     child_id = match[1]
     audit = command("get", original).stdout
-    expected_audit = (f"JOB id={original} state=superseded revision=1\nROLLOVER successor={child_id} "
+    expected_audit = (f"ORDER id={original} kind=historic state=superseded revision=1\nROLLOVER successor={child_id} "
                       f"recipient={recipient} previous_pin={leaf_pin(bundle)} "
                       f"replacement_pin={leaf_pin(other_bundle)} reason={json.dumps(reason)}\n")
     if audit != expected_audit:
         raise RuntimeError(f"unexpected certificate rollover audit: {audit}")
     if command("run", original).stdout != audit:
-        raise RuntimeError("running the retired job changed its result")
+        raise RuntimeError("running the retired order changed its result")
     rotated, packet = job(child_id)
     _, new_udp = gateway(other_pki)
     relay.sendto(packet, new_udp)
-    check_profile(rotated, [900, 1800])
+    accepted(rotated)
+    # The shifted order already delivered this window with the same values.
+    delivered(emt, [900, 1800], duplicate=True)
     if command(*action).stdout != command("get", child_id).stdout:
         raise RuntimeError("retry after completion changed the successor")
-    print("Verified the linked rollover and read the original window with the replacement credentials.")
+    print("Verified the linked rollover and ordered the original window with the replacement credentials.")
 
     assigned = command("grant", prefix + "-assigned", "viewer", recipient).stdout.strip()
     unassigned = command("grant", prefix + "-other", "viewer", "0e5453540000000001").stdout.strip()
@@ -331,9 +384,9 @@ def run(bins, work, stack):
                 (2, leaf_pin(other_bundle), prefix + "-replace"),
                 (1, leaf_pin(bundle), prefix + "-admit"),
             ]
-            old_job = read_desk(origin, "reads/" + original, assigned)
+            old_job = read_desk(origin, "orders/" + original, assigned)
             assert (old_job["revision"], old_job["pin"], old_job["successor"]) == (1, leaf_pin(bundle), child_id)
-            for path in ("gateways/" + recipient, "reads/" + original):
+            for path in ("gateways/" + recipient, "orders/" + original):
                 try:
                     read_desk(origin, path, unassigned)
                 except HTTPError as err:
@@ -355,38 +408,43 @@ def run(bins, work, stack):
         origin = desk.until("UI operator ")
         try:
             headers = {"Authorization": "Bearer " + dispatcher, "Content-Type": "application/json"}
-            pending = submit_read(origin, dispatcher, recipient, "listener-check", 2)["id"]
+            pending = submit_order(origin, dispatcher, recipient, "listener-check", 2)["id"]
             try:
-                urlopen(Request(origin + f"api/v1/reads/{pending}/dispatches", data=b'{"after":0}', headers=headers), timeout=5)
+                urlopen(Request(origin + f"api/v1/orders/{pending}/dispatches", data=b'{"after":0}', headers=headers), timeout=5)
             except HTTPError as err:
                 problem = json.load(err)
                 assert err.code == 409 and err.headers["Content-Type"] == "application/problem+json"
-                assert "listener unavailable" in problem["detail"] and err.headers["Location"] == f"/api/v1/reads/{pending}"
+                assert "listener unavailable" in problem["detail"] and err.headers["Location"] == f"/api/v1/orders/{pending}"
             else:
                 raise AssertionError("dispatched without a bound listener")
-            assert not read_desk(origin, "reads/" + pending, dispatcher)["attempts"]
-            # REF-1 to REF-4 over REST: the reference identifies the read for this employee.
+            assert not read_desk(origin, "orders/" + pending, dispatcher)["attempts"]
+            # REF-1 to REF-4 over REST: the reference identifies the order for this employee.
             reference = "order 2026-11-30/0173"
-            first = submit_read(origin, dispatcher, recipient, reference, 2)
+            first = submit_order(origin, dispatcher, recipient, reference, 2)
             assert first["client_reference"] == reference and first["state"] == "pending"
-            assert submit_read(origin, dispatcher, recipient, reference, 2) == first
-            submit_read(origin, dispatcher, recipient, reference, 2, window_start=900, status=422)
-            body = {"client_reference": reference, "recipient": recipient, "revision": 2, "window_start": 0}
-            api(origin, dispatcher, "v1/reads", body, 400)
-            api(origin, dispatcher, "v1/reads", body, 400, {"Idempotency-Key": '"another"'})
-            api(origin, dispatcher, "v1/reads", {**body, "client_reference": " padded"}, 400,
+            assert submit_order(origin, dispatcher, recipient, reference, 2) == first
+            submit_order(origin, dispatcher, recipient, reference, 2, window_start=900, status=422)
+            # The same reference for another kind of order is another request.
+            submit_order(origin, dispatcher, recipient, reference, 2, kind="on_demand", status=422)
+            body = {"client_reference": reference, "recipient": recipient, "revision": 2,
+                    "kind": "historic", "window_start": 0}
+            api(origin, dispatcher, "v1/orders", body, 400)
+            api(origin, dispatcher, "v1/orders", body, 400, {"Idempotency-Key": '"another"'})
+            api(origin, dispatcher, "v1/orders", {**body, "client_reference": " padded"}, 400,
                 {"Idempotency-Key": '" padded"'})
+            api(origin, dispatcher, "v1/orders", {**body, "kind": "profile"}, 400,
+                {"Idempotency-Key": json.dumps(reference)})
             with urlopen(origin + "api/v1/openapi.json", timeout=5) as document:
-                assert json.load(document)["paths"]["/reads"]["post"]["operationId"] == "submitRead"
+                assert json.load(document)["paths"]["/orders"]["post"]["operationId"] == "submitOrder"
             assert not select.select([relay], [], [], 0)[0]
         finally:
             desk.stop()
 
     snapshot = start_desk_and_read()
     assert start_desk_and_read() == snapshot
-    print("Restarted the operator desk and recovered scoped gateway history, receipts and the original job.")
+    print("Restarted the operator desk and recovered scoped gateway history, receipts and the original order.")
 
-    # Bind the household so the following reads report its metering point (033).
+    # Bind the household so the following orders report its metering point (033).
     metering_point = f"DE00{int(prefix[:12], 16):029d}"[:33]
     unit = f"unit-{prefix[:8]}"
     bound = command("installation", "set", recipient, "--metering-point", metering_point, "--unit", unit).stdout
@@ -402,18 +460,18 @@ def run(bins, work, stack):
         process.reader.join()
 
     def authorize(key, name):
-        job_id = submit_read(origin, key, recipient, name, 2)["id"]
-        api(origin, key, f"v1/reads/{job_id}/dispatches", {"after": 0}, 202)
+        job_id = submit_order(origin, key, recipient, name, 2)["id"]
+        api(origin, key, f"v1/orders/{job_id}/dispatches", {"after": 0}, 202)
         return job_id
 
     def monitor(job_id, state, timeout=25):
-        return until(lambda: api(origin, assigned, f"v1/reads/{job_id}/dispatches/1"),
+        return until(lambda: api(origin, assigned, f"v1/orders/{job_id}/dispatches/1"),
                      lambda receipt: receipt["state"] == state, timeout)
 
     def timestamp(datagram):
         return int.from_bytes(datagram[12:20], "little", signed=True)
 
-    # Crash with one reserved read and one receipt waiting on the same recipient.
+    # Crash with one reserved order and one receipt waiting on the same recipient.
     desk, origin = start_desk()
     recovering = authorize(dispatcher, "crash-after-reservation")
     original_packet, _ = relay.recvfrom(256)
@@ -431,11 +489,12 @@ def run(bins, work, stack):
     assert receipt["reason"] == "authority_changed" and receipt["attempts"] == 0
     new_packet, _ = relay.recvfrom(256)
     assert timestamp(original_packet) < timestamp(new_packet) <= int(time.time())
-    assert api(origin, assigned, f"v1/reads/{recovering}")["state"] == "pending"
+    assert api(origin, assigned, f"v1/orders/{recovering}")["state"] == "pending"
     relay.sendto(new_packet, new_udp)
     assert monitor(recovering, "completed")["attempts"] == 2
-    detail = api(origin, assigned, f"v1/reads/{recovering}")
-    assert [r["reference_utc"] for r in detail["records"]] == [0, 900, 1800]
+    detail = api(origin, assigned, f"v1/orders/{recovering}")
+    assert detail["state"] == "accepted" and "records" not in detail, detail
+    delivered(emt, [0, 900, 1800])
 
     # The peer has started reading the meter; terminate before the reply can commit.
     filled_meter.stop()
@@ -450,8 +509,9 @@ def run(bins, work, stack):
     assert timestamp(sent) < timestamp(retry) <= int(time.time())
     relay.sendto(retry, new_udp)
     assert monitor(interrupted_id, "completed")["attempts"] == 2
-    assert len(api(origin, assigned, f"v1/reads/{interrupted_id}")["records"]) == 3
-    print("Three process-kill boundaries preserved the reviewed receipt, original grant and one result.")
+    assert api(origin, assigned, f"v1/orders/{interrupted_id}")["state"] == "accepted"
+    delivered(emt, [0, 900, 1800])
+    print("Three process-kill boundaries preserved the reviewed receipt, original grant and one outcome.")
 
     slow_meter.until("PROFILE-READ")
 
@@ -464,6 +524,7 @@ def run(bins, work, stack):
     desk.finish()
     desk, origin = start_desk()
     assert monitor(graceful_id, "completed")["attempts"] == 1
+    delivered(emt, [0, 900, 1800])
 
     # Replacement or retirement during downtime stops the old receipt before a retry.
     changed = authorize(dispatcher, "crash-before-retirement")
@@ -478,7 +539,7 @@ def run(bins, work, stack):
     assert not select.select([relay], [], [], 0)[0]
     desk.stop()
 
-    # 033: the desk delivers the reads' outcomes to a subscriber and acts on a
+    # 033: the desk delivers the orders' outcomes to a subscriber and acts on a
     # signed erasure from another platform, refusing a forged one.
     keys = work / "keys"
     keys.mkdir()
@@ -496,13 +557,15 @@ def run(bins, work, stack):
         "subscribers": [{"name": "meterstore", "url": sink.url, "key": "keys/meterstore.whsec"}],
     })
     desk, origin = start_desk("--ops-listen", AUTO)
-    completed = sink.wait(lambda e: e["id"] == f"read-{recovering}-completed")
-    assert completed["type"] == "de.imsys.gateway.read.completed"
+    completed = sink.wait(lambda e: e["id"] == f"order-{recovering}-accepted")
+    assert completed["type"] == "de.imsys.gateway.delivery.accepted"
     assert (completed["dataclassification"], completed["dataregulation"], completed["datacategory"]) == \
         ("confidential", "GDPR", "standard")
     assert completed["data"]["metering_point"] == completed["partitionkey"] == metering_point
     assert completed["subject"] == completed["data"]["client_reference"] == "crash-after-reservation"
-    assert len(completed["data"]["readings"]) == 3
+    assert completed["data"]["kind"] == "historic" and "readings" not in completed["data"]
+    # SR-011 (037): the event names the employee whose dispatch woke the gateway (CE-10).
+    assert (completed["authtype"], completed["authid"]) == ("user", prefix + "-dispatch"), completed
     erasure = {
         "specversion": "1.0", "id": f"dsar-{prefix[:12]}", "type": "de.esales.party.erased",
         "source": "https://estate.example/tenants/lab/esales",
@@ -517,10 +580,10 @@ def run(bins, work, stack):
     events_url = f"http://{inbound}/events"
     assert post(events_url, new_key(), erasure)[0] == 401
     assert post(events_url, sender_key, erasure, int(time.time()) - 301)[0] == 401
-    assert "metering_point" in command("get", recovering).stdout, "a refused erasure changed the read"
+    assert "metering_point" in command("get", recovering).stdout, "a refused erasure changed the order"
     assert post(events_url, sender_key, erasure) == (202, {"outcome": "anonymised"})
     assert post(events_url, sender_key, erasure) == (202, {"outcome": "duplicate"})
-    assert "ERASED readings and metering point removed" in command("get", recovering).stdout
+    assert "ERASED metering point removed" in command("get", recovering).stdout
     assert command("installation", "get", recipient).stdout == "INSTALLATION none\n"
     # A shared test database may still deliver other runs' events; pick this erasure's.
     confirmed = sink.wait(lambda e: e["type"] == "de.imsys.erasure.confirmed"
@@ -540,7 +603,7 @@ def run(bins, work, stack):
     with urlopen(ops + "metrics", timeout=5) as scrape:
         assert scrape.headers["Content-Type"].startswith("application/openmetrics-text")
         metrics = scrape.read().decode()
-    assert "gwad_database_up 1" in metrics and 'gwad_events_undelivered{subscriber="meterstore"}' in metrics
+    assert "imsys_database_up 1" in metrics and 'imsys_events_undelivered{subscriber="meterstore"}' in metrics
     for private in (recipient, metering_point, unit, prefix, "crash-after-reservation"):
         assert private not in metrics, f"{private} leaked into /metrics"
     listing = command("events", "list", "--limit", "1000").stdout
@@ -551,7 +614,7 @@ def run(bins, work, stack):
     desk.stop()
     print(f"Delivered {len(sink.seen)} signed events, refused a forged erasure and erased the household on a signed one.")
 
-    # Twenty distinct recipient jobs share one callback owner. Withhold every
+    # Twenty distinct recipients' orders share one callback owner. Withhold every
     # response so reaching four active exchanges and exceeding it are observable.
     serial = (int(prefix[:8], 16) % 5_000_000) * 20
     recipients = [f"0e54535402{serial + i:08x}" for i in range(20)]
@@ -560,15 +623,15 @@ def run(bins, work, stack):
                for i, r in enumerate(recipients)], prefix + "-load", "Dispatch capacity fixture")
     load_key = command("grant", prefix + "-load", "dispatcher", *recipients).stdout.strip()
     desk, origin = start_desk()
-    jobs = [submit_read(origin, load_key, r, f"load-{i}", 1)["id"] for i, r in enumerate(recipients)]
+    jobs = [submit_order(origin, load_key, r, f"load-{i}", 1)["id"] for i, r in enumerate(recipients)]
     for job_id in jobs:
-        api(origin, load_key, f"v1/reads/{job_id}/dispatches", {"after": 0}, 202)
+        api(origin, load_key, f"v1/orders/{job_id}/dispatches", {"after": 0}, 202)
     for _ in range(4):
         relay.recvfrom(256)
     assert not select.select([relay], [], [], 1)[0], "exceeded four simultaneous exchanges"
-    active = api(origin, load_key, "v1/reads?dispatch_state=running")["reads"]
+    active = api(origin, load_key, "v1/orders?dispatch_state=running")["orders"]
     assert len(active) == len({j["recipient"] for j in active}) == 4
-    assert len(api(origin, load_key, "v1/reads?dispatch_state=queued")["reads"]) == 16
+    assert len(api(origin, load_key, "v1/orders?dispatch_state=queued")["orders"]) == 16
     kill(desk)
     command("revoke", prefix + "-load")
     print("Observed four active exchanges across twenty recipients with sixteen waiting.")

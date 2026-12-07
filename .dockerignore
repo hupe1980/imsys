@@ -1,0 +1,11 @@
+target
+**/node_modules
+web/desk/dist
+site/public
+concepts
+specs
+.specify
+.claude
+.agents
+FEEDBACK_*.md
+**/*.whsec

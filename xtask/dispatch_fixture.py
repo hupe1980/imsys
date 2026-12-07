@@ -25,15 +25,16 @@ def api(origin, credential, path, body=None, status=200, headers=None):
         if status == 202:
             assert response.headers["Location"] == data["monitor"]
         if status == 201:
-            assert response.headers["Location"] == "/api/v1/reads/" + data["id"]
+            assert response.headers["Location"] == "/api/v1/orders/" + data["id"]
         return data
 
 
-def submit(origin, credential, recipient, reference, revision, window_start=0, status=201):
-    """Submit a read over REST with its client reference in the body and in Idempotency-Key."""
-    body = {"client_reference": reference, "recipient": recipient,
-            "revision": revision, "window_start": window_start}
-    return api(origin, credential, "v1/reads", body, status,
+def submit(origin, credential, recipient, reference, revision, window_start=0, status=201,
+           kind="historic"):
+    """Submit an order over REST with its client reference in the body and in Idempotency-Key."""
+    body = {"client_reference": reference, "recipient": recipient, "revision": revision,
+            "kind": kind, "window_start": window_start}
+    return api(origin, credential, "v1/orders", body, status,
                {"Idempotency-Key": dumps(reference)})
 
 

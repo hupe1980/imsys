@@ -1,4 +1,6 @@
 {
+  "authid": "esales",
+  "authtype": "service_account",
   "causationid": "0193a1b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b",
   "correlationid": "0193a1b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b",
   "data": {

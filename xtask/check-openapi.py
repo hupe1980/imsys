@@ -49,9 +49,9 @@ for path, item in document["paths"].items():
                     response = components[response["$ref"].rsplit("/", 1)[1]]
                 if list(response.get("content", {})) != ["application/problem+json"]:
                     failures.append(f"{where} {status}: not problem details")
-submit = document["paths"]["/reads"]["post"]
+submit = document["paths"]["/orders"]["post"]
 if {"$ref": "#/components/parameters/IdempotencyKey"} not in submit["parameters"]:
-    failures.append("POST /reads: Idempotency-Key is missing")
+    failures.append("POST /orders: Idempotency-Key is missing")
 for failure in failures:
     print(f"FAIL {failure}")
 if failures:

@@ -1,6 +1,9 @@
 //! Confidential OIDC client. Only the verified subject crosses into the grant store.
 use super::SignInResult;
 use crate::Result;
+use gwa_service::oauth::{
+    bounded, get_json, https_client as client, https_url as https, load_keys, read_file as file,
+};
 use openidconnect::{
     AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken, EndpointNotSet,
     EndpointSet, HttpRequest, HttpResponse, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
@@ -15,8 +18,7 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
-    fs::File,
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -55,35 +57,6 @@ struct Config {
     ca_file: Option<PathBuf>,
 }
 
-fn file(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let mut contents = Vec::new();
-    let source =
-        File::open(path).map_err(|_| "cannot open workforce configuration or credential file")?;
-    if !source.metadata()?.is_file() {
-        return Err("workforce settings need regular files".into());
-    }
-    source.take(limit as u64 + 1).read_to_end(&mut contents)?;
-    if contents.len() > limit {
-        return Err("workforce settings file exceeds size limit".into());
-    }
-    Ok(contents)
-}
-
-fn https(value: &str) -> Result<Url> {
-    let url = Url::parse(value).map_err(|_| "invalid workforce HTTPS URL")?;
-    if url.scheme() != "https"
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || value.chars().any(char::is_control)
-        || value.contains('\\')
-    {
-        return Err("expected an absolute workforce HTTPS URL without userinfo or fragment".into());
-    }
-    Ok(url)
-}
-
 fn origin(value: &str) -> Result<String> {
     let url = https(value)?;
     if url.path() != "/" || url.query().is_some() {
@@ -92,52 +65,10 @@ fn origin(value: &str) -> Result<String> {
     Ok(url.origin().ascii_serialization())
 }
 
-// Cap decoded bytes on chunked responses as well as fixed-length responses.
-async fn bounded(mut response: reqwest::Response, limit: usize) -> io::Result<HttpResponse> {
-    if !response.status().is_success() {
-        return Err(io::Error::other("identity provider refused request"));
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| io::Error::other("identity provider read failed"))?
-    {
-        if chunk.len() > limit - body.len() {
-            return Err(io::Error::other("identity provider response too large"));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let mut out = HttpResponse::new(body);
-    *out.status_mut() = response.status();
-    *out.headers_mut() = response.headers().clone();
-    Ok(out)
-}
-
-async fn get_json<T: serde::de::DeserializeOwned>(http: &Client, url: Url) -> Result<T> {
-    let response = http
-        .get(url)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|_| "identity provider HTTPS request failed")?;
-    let response = bounded(response, 65536).await?;
-    serde_json::from_slice(response.body())
-        .map_err(|_| "invalid identity provider metadata or keys".into())
-}
-
 struct Keys {
     set: CoreJsonWebKeySet,
     loaded: Instant,
     last_refresh: Option<Instant>,
-}
-
-async fn load_keys(http: &Client, url: &Url) -> Result<CoreJsonWebKeySet> {
-    let set: CoreJsonWebKeySet = get_json(http, url.clone()).await?;
-    if !(1..=32).contains(&set.keys().len()) {
-        return Err("expected 1–32 provider verification keys".into());
-    }
-    Ok(set)
 }
 
 struct TokenTransport(Client);
@@ -198,24 +129,7 @@ impl Provider {
             return Err("invalid workforce client secret".into());
         }
 
-        // One TLS backend for the whole process: sqlx already links ring.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut builder = Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .connect_timeout(Duration::from_secs(3));
-        if let Some(path) = config.ca_file {
-            let ca = reqwest::Certificate::from_pem(&file(&root.join(path), 65536)?)
-                .map_err(|_| "invalid identity provider trust anchor")?;
-            // A configured private CA is the only trust anchor for the provider.
-            builder = builder.tls_certs_only([ca]);
-        }
-        let http = builder
-            .build()
-            .map_err(|_| "cannot initialize workforce HTTPS transport")?;
+        let http = client(config.ca_file.map(|path| root.join(path)).as_deref())?;
         let discovery = https(&format!(
             "{}/.well-known/openid-configuration",
             config.issuer.trim_end_matches('/')

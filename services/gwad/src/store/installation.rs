@@ -109,6 +109,7 @@ impl Store {
                 basis,
                 client_reference,
                 cause: None,
+                actor: events::Actor::user(self.actor.clone()),
             },
         )
         .await?;

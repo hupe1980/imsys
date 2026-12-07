@@ -4,12 +4,28 @@ CREATE SCHEMA IF NOT EXISTS gwad;
 CREATE TABLE IF NOT EXISTS gwad.principals (
     employee text COLLATE "C" PRIMARY KEY,
     label text NOT NULL CHECK (octet_length(label) BETWEEN 1 AND 128 AND btrim(label) <> '' AND label !~ '[[:cntrl:]]'),
+    -- A person, or a platform's account (CE-10 authtype user or service_account).
+    kind text NOT NULL DEFAULT 'employee' CHECK (kind IN ('employee','service_account')),
     issuer text COLLATE "C",
     subject text COLLATE "C",
     CHECK ((issuer IS NULL) = (subject IS NULL)),
+    CHECK (kind = 'employee' OR issuer IS NULL),
     UNIQUE (issuer, subject)
 );
 INSERT INTO gwad.principals(employee,label) VALUES('local-cli','local-cli') ON CONFLICT DO NOTHING;
+
+-- A platform's OAuth client, bound by an administrator (D-019). The desk stores
+-- no secret: the operator's identity provider authenticates the client, and this
+-- binding grants it a role. A revoked account keeps its row for attribution.
+CREATE TABLE IF NOT EXISTS gwad.accounts (
+    name text COLLATE "C" PRIMARY KEY REFERENCES gwad.principals,
+    role text NOT NULL CHECK (role IN ('viewer','submitter')),
+    issuer text COLLATE "C" NOT NULL CHECK (octet_length(issuer) BETWEEN 9 AND 2048 AND issuer ~ '^https://[!-~]+$'),
+    client_id text COLLATE "C" NOT NULL CHECK (octet_length(client_id) <= 256 AND client_id ~ '^[!-~]+$'),
+    created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    revoked_at timestamptz,
+    UNIQUE (issuer, client_id)
+);
 
 CREATE TABLE IF NOT EXISTS gwad.gateways (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -65,12 +81,17 @@ CREATE TABLE IF NOT EXISTS gwad.jobs (
     peer_pin bytea NOT NULL CHECK (octet_length(peer_pin) = 32),
     revision bigint NOT NULL,
     FOREIGN KEY (gateway_id, revision, peer_pin) REFERENCES gwad.gateway_revisions(gateway_id, revision, peer_pin),
+    -- What the gateway delivers to its EMT: a past window or the current reading.
+    kind text NOT NULL CHECK (kind IN ('historic','on_demand')),
     first_utc bigint NOT NULL CHECK (first_utc % 900 = 0 AND first_utc BETWEEN -62167219200 AND 253402298100),
     -- Snapshots taken at submission; a successor inherits both, erasure nulls the metering point.
     client_reference text COLLATE "C",
     metering_point text COLLATE "C",
     erased_at timestamptz,
-    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','succeeded','meter_unavailable','superseded')),
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','accepted','failed','superseded')),
+    -- The gateway's cor:error as VENDOR.EVENT.SUB; TST.1.0 means the meter could not be read.
+    refusal text CHECK (refusal ~ '^[A-Za-z0-9]{1,8}\.[0-9]{1,10}\.[0-9]{1,10}$'),
+    CHECK ((state = 'failed') = (refusal IS NOT NULL)),
     successor_id bigint REFERENCES gwad.jobs CHECK (successor_id > id),
     rollover_reason text CHECK (octet_length(rollover_reason) BETWEEN 1 AND 256
         AND btrim(rollover_reason) <> '' AND rollover_reason !~ '[[:cntrl:]]'),
@@ -89,18 +110,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS jobs_successor_idx
 CREATE INDEX IF NOT EXISTS jobs_queue_state ON gwad.jobs (state, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_queue_gateway ON gwad.jobs (gateway_id, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_queue_pin ON gwad.jobs (gateway_id, peer_pin, state, id DESC);
-
-CREATE TABLE IF NOT EXISTS gwad.records (
-    job_id bigint NOT NULL REFERENCES gwad.jobs,
-    reference_utc bigint NOT NULL CHECK (reference_utc % 900 = 0),
-    measured_utc bigint NOT NULL,
-    coefficient numeric(39,0) NOT NULL CHECK (coefficient BETWEEN
-        -170141183460469231731687303715884105728 AND 170141183460469231731687303715884105727),
-    scale smallint NOT NULL CHECK (scale BETWEEN -128 AND 127),
-    meter_status bigint CHECK (meter_status BETWEEN 0 AND 4294967295),
-    PRIMARY KEY (job_id, reference_utc),
-    UNIQUE (job_id, measured_utc)
-);
 
 CREATE TABLE IF NOT EXISTS gwad.operators (
     employee text PRIMARY KEY REFERENCES gwad.principals,
@@ -200,32 +209,38 @@ CREATE SEQUENCE IF NOT EXISTS gwad.erasures;
 CREATE TABLE IF NOT EXISTS gwad.outbox (
     seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     id text COLLATE "C" NOT NULL UNIQUE CHECK (id ~ '^[a-z0-9-]+$' AND octet_length(id) <= 256),
-    type text COLLATE "C" NOT NULL CHECK (type IN ('de.imsys.gateway.read.completed','de.imsys.gateway.read.failed',
-        'de.imsys.gateway.read.superseded','de.imsys.metering-point.erased','de.imsys.erasure.confirmed')),
+    type text COLLATE "C" NOT NULL CHECK (type IN ('de.imsys.gateway.delivery.accepted','de.imsys.gateway.delivery.failed',
+        'de.imsys.gateway.delivery.superseded','de.imsys.metering-point.erased','de.imsys.erasure.confirmed')),
     partitionkey text COLLATE "C" NOT NULL CHECK (octet_length(partitionkey) BETWEEN 1 AND 200),
     subject text COLLATE "C",
     correlationid text COLLATE "C",
     causationid text COLLATE "C",
     traceparent text COLLATE "C" CHECK (traceparent ~ '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'),
     classification text NOT NULL CHECK (classification IN ('confidential','restricted')),
+    -- Who caused the event (CE-10): an employee, or the sender whose event did.
+    authtype text NOT NULL CHECK (authtype IN ('user','service_account','system')),
+    authid text COLLATE "C" NOT NULL CHECK (octet_length(authid) BETWEEN 1 AND 200),
     data jsonb NOT NULL CHECK (jsonb_typeof(data) = 'object'),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS outbox_by_metering_point ON gwad.outbox ((data->>'metering_point'))
-    WHERE type LIKE 'de.imsys.gateway.read.%';
+    WHERE type LIKE 'de.imsys.gateway.delivery.%';
 CREATE TABLE IF NOT EXISTS gwad.deliveries (
     subscriber text COLLATE "C" NOT NULL CHECK (subscriber ~ '^[a-z0-9-]{1,64}$'),
     seq bigint NOT NULL REFERENCES gwad.outbox ON DELETE CASCADE,
     delivered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (subscriber, seq)
 );
--- Inbound events processed once per (source, id); holds no personal data.
+-- Inbound events processed once per authenticated sender, source and id (CE-1);
+-- holds no personal data. The same (source, id) from another sender is a
+-- conflict, never a duplicate, so the pair stays unique across senders.
 CREATE TABLE IF NOT EXISTS gwad.inbox (
     seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+    sender text COLLATE "C" NOT NULL CHECK (sender ~ '^[a-z0-9-]{1,64}$'),
     source text COLLATE "C" NOT NULL CHECK (octet_length(source) BETWEEN 1 AND 2048),
     id text COLLATE "C" NOT NULL CHECK (octet_length(id) BETWEEN 1 AND 256),
-    sender text COLLATE "C" NOT NULL,
     outcome text NOT NULL CHECK (outcome IN ('anonymised','none-held')),
     received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (source, id)
+    PRIMARY KEY (sender, source, id),
+    UNIQUE (source, id)
 );

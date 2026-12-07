@@ -1,63 +1,70 @@
 # gwad
 
-`gwad` queues and executes commissioned gateway reads. PostgreSQL stores the gateway recipient, peer certificate fingerprint, requested window, dispatch timestamp and terminal result.
+`gwad` is the imsys reference smart meter gateway administrator (GWA): it orders commissioned gateways to deliver their meter values to their EMT, records each gateway's answer, and serves the REST API, read-only MCP tools and the browser desk. PostgreSQL stores the gateway recipient, peer certificate fingerprint, the order's kind and window, dispatch timestamps and the answer. It never stores a meter value (TR-03109-1 v2.0 §2.2.3).
 
-To try the operator desk, run `just demo` from the workspace root. For a standalone installation, initialize a fresh PostgreSQL database, set `GWAD_PROVISIONING` to the trusted local policy, then commission the gateways. The [commissioning walkthrough](../../site/content/guide/services.md#commission-the-gateway) includes a working policy and manifest.
+To try the desk, run `just demo` from the workspace root. `gwad` needs Rust 1.94 and is built on [gwa-service](../../crates/gwa-service/) and [smgw-wan](../../crates/smgw-wan/).
+
+<a href="../../site/static/img/desk-gateway-light.webp" title="Open full size"><picture><source media="(prefers-color-scheme: dark)" srcset="../../site/static/img/desk-gateway-dark.webp"><img src="../../site/static/img/desk-gateway-light.webp" alt="A gateway's page: its commissioned identity, the orders link and its revision history" width="1280"></picture></a>
+
+## Install and commission
+
+Set `GWAD_DATABASE_URL` from your service environment and run `gwad init` once in a fresh database. The initialization role needs permission to create the `gwad` schema. Use a direct connection or a session-pooling endpoint. Remote TCP connections verify the server's certificate and hostname; supply `sslrootcert` in the URL for a private CA.
+
+Set `GWAD_PROVISIONING` to the trusted local policy, then commission the gateways. The [commissioning walkthrough](../../site/content/guide/services.md#commission-the-gateway) includes a working policy and manifest.
 
 ```sh
 gwad inventory preview gateways.json > review.json
-cat review.json
 gwad inventory apply review.json install-01 --reason "Commission lab meters"
 gwad inventory receipt install-01
 just desk
 gwad ui 127.0.0.1:0 --desk web/desk/dist
 ```
 
-`--desk` serves the built [desk](../../web/desk/) from that directory; without it the desk serves only the REST API. The files are read once at start, so rebuild and restart to update the desk.
+- The preview shows the target revision, peer pin and pending-order count. Apply commits the reviewed batch as one transaction; a stale preview or busy gateway leaves it unapplied. Retry a lost response with the same request ID.
+- `--desk` serves the built [desk](../../web/desk/), read once at start; without it `gwad` serves only the REST API.
+- Add callback addresses to the policy and restart to bind those listeners. Routes can share a listener. Run one callback-owning desk per fleet database, and stop it before using a one-shot CLI worker on the same address. If an address is occupied at startup, the desk still shows receipts; restore the listener and restart to resume dispatch.
 
-The preview shows the target revision, peer pin and pending-read count. Apply commits the reviewed batch as one transaction. A stale preview or busy gateway leaves the batch unapplied. Retry a lost response with the same request ID. The desk reloads the committed inventory across restarts. Add callback addresses to the policy and restart the desk to bind those listeners.
+## Access
 
-For an organization deployment, use workforce mode with a confidential OpenID Connect client and a dedicated HTTPS desk origin. A local administrator binds each verified issuer and subject to a stable employee ID, role and recipient assignment. [Workforce setup and offboarding](../../site/content/guide/workforce.md)
+| Who | How | Can |
+| --- | --- | --- |
+| Employee, organization | Workforce mode: a confidential OpenID Connect client on a dedicated HTTPS origin; a local administrator binds each issuer and subject to an employee ID, role and recipients. [Workforce setup](../../site/content/guide/workforce.md) | by role |
+| Employee, local | `gwad grant alex dispatcher 0e5453540000000001`, `gwad grant sam viewer --all`: prints a private credential valid for eight hours; repeating rotates it and replaces the assignments. `gwad revoke alex` | by role |
+| Platform | `gwad account create NAME LABEL viewer\|submitter --issuer ISSUER --client CLIENT_ID RECIPIENT...\|--all`, issuers in `GWAD_ACCOUNTS_CONFIG`; `gwad account revoke NAME`. [Platform accounts](../../site/content/guide/api.md#platform-accounts) | view, or place orders |
 
-For the local simulator desk, use the database administration CLI to grant access. The command prints a private credential valid for eight hours. Repeating a grant rotates the credential and replaces the assignments.
+A viewer inspects assigned gateways and their orders. A dispatcher also places, dispatches and supersedes orders. A submitter places orders; no platform account dispatches. Revocation takes effect on the next request. CLI operations are attributed to `local-cli`.
 
-```sh
-target/debug/gwad grant alex dispatcher 0e5453540000000001
-target/debug/gwad grant sam viewer --all
-target/debug/gwad revoke alex
-```
+## Orders
 
-A viewer can inspect assigned gateways and read history. A dispatcher can also submit, dispatch and supersede reads. Revocation takes effect on the next API request. Read details show the submitting employee, the latest 20 dispatch attempts and any certificate replacement. Direct CLI operations are attributed to `local-cli`.
+**Dispatch order** records the employee's decision and returns immediately; reopen the order for its receipt, attempts and the gateway's answer. Order details show the submitter, the latest 20 dispatch attempts and any certificate replacement. A changed route or an older revision needs a reviewed successor. Filter by status or recipient, or enter `#123` to open order 123.
 
-**Dispatch read** records the employee’s decision in PostgreSQL and returns immediately. Close the tab or return to the queue. Reopen the read to see its receipt, attempts and result. Use the receipt-state filter to find stopped reads. If access changes, an assigned dispatcher can review the pending job again. A changed route requires a reviewed successor.
+- Each receipt allows three reservations within ten minutes. After a transport failure the next waits at least five seconds, then thirty.
+- A crash can leave delivery uncertain: a repeated order can reach the gateway twice, its EMT keeps the values once, and each order stores one answer.
+- One desk runs four exchanges at once, one per recipient; each holds one PostgreSQL session. The database admits up to 1,000 open receipts.
 
-Each receipt allows three reservations within ten minutes. A transport failure delays the next reservation by at least five seconds after the first attempt and thirty seconds after the second. A crash can leave delivery uncertain. A repeated read can reach the meter, but each job stores one final result. One desk can run four exchanges at once, with one per recipient. The database admits up to 1,000 open receipts.
-
-The desk's REST API lives under `/api/v1` and is described by an [OpenAPI 3.1 document](../../schemas/api/v1/openapi.json), also served at `/api/v1/openapi.json`. Submit a read with `client_reference` in the body and in `Idempotency-Key`. A repeat returns the same read, and a reused reference with other content gets `422`. Errors are RFC 9457 problem details. Dispatch by posting `{"after":0}` to `/api/v1/reads/{id}/dispatches` on the first review, then follow the `Location` returned with HTTP 202. If the response is lost, repeat the same body. Use a later receipt number only after a new review. At capacity, HTTP 429 carries a five-second `Retry-After`. If the read is locked, HTTP 503 carries a one-second `Retry-After`. Retry with the same reviewed number. [REST API guide](../../site/content/guide/api.md)
-
-`gwad ui ADDR --ops-listen ADDR` adds `/livez`, `/readyz` and OpenMetrics `/metrics` on a listener of their own. They carry counts, never a gateway, household or employee.
-
-`gwad` is built on [gwa-service](../../crates/gwa-service/), which answers every error as problem details, checks the Host, admits 24 requests at a time, times one out after 32 seconds and sets a strict Content-Security-Policy.
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="../../site/static/img/desk-gateway-dark.webp"><img src="../../site/static/img/desk-gateway-light.webp" alt="A gateway's page: its commissioned identity, the read queue link and its revision history" width="1280"></picture>
-
-Filter the queue by status or recipient, or enter `#123` to open read 123 directly. Read details link to pending work using the same certificate. In the gateway directory, filter by name, recipient or status and open a gateway to see its revision history, commissioning receipt IDs and reasons. A pending read on an older revision needs a reviewed successor.
-
-Run one callback-owning desk per fleet database. Routes can share a listener. If a configured address is occupied at startup, the desk can still show receipts. Restore the listener and restart the desk to resume dispatch. Stop the desk before using a one-shot CLI worker on the same address.
-
-For a one-shot read, run the following commands against a commissioned gateway. Replace the job ID with the value printed by `submit`.
+One-shot from the CLI:
 
 ```sh
-gwad submit morning-read 0e5453540000000001 --window-start 900
+gwad submit morning-order 0e5453540000000001 --window-start 900
 gwad run 1
 gwad get 1
 ```
 
-A read covers three quarter-hour slots. The receipt and job keep their original target revision. After a reviewed replacement, use `gwad supersede JOB_ID REVISION --reason TEXT`, then run the successor ID.
+A historic order covers three quarter-hour slots; `--on-demand` orders the current reading. `run` prints `accepted`, or `failed` with the refusal code. After a reviewed replacement, `gwad supersede ORDER_ID REVISION --reason TEXT`, then run the successor.
 
-For a persistent installation, set `GWAD_DATABASE_URL` from your service environment and run `gwad init` once in a fresh database. The initialization role needs permission to create the `gwad` schema. Use a direct connection or a session-pooling endpoint. Each active dispatch holds one physical PostgreSQL session for its recipient. Other recipients can dispatch concurrently. Remote TCP connections verify the database server's certificate and hostname. Supply `sslrootcert` in the connection URL for a private CA.
+## REST API and MCP
 
-To tell other platforms about reads, bind each gateway to its household and add an `events` section with subscribers to the provisioning policy. Every terminal read is then delivered as a signed CloudEvent that names the metering point. A data-protection request erases the household from the CLI, or arrives as a signed `erasure@1` event on the inbound listener.
+The API lives under `/api/v1` (orders at `/api/v1/orders`), described by the [OpenAPI 3.1 document](../../schemas/api/v1/openapi.json) served at `/api/v1/openapi.json`. Errors are RFC 9457 problem details. [REST API guide](../../site/content/guide/api.md)
+
+- Place an order (`kind` `historic` or `on_demand`) with `client_reference` in the body and in `Idempotency-Key`. A repeat returns the same order; a reused reference with other content gets `422`.
+- Dispatch by posting `{"after":0}` to `/api/v1/orders/{id}/dispatches` on the first review and follow the `Location` of the `202`. Repeat the same body after a lost response; use a later receipt number only after a new review.
+- `429` carries a five-second `Retry-After` at capacity, `503` a one-second one while the order is locked.
+
+`gwad ui ADDR --mcp` serves the five read operations as MCP tools at `/mcp`, to viewers only: a credential that can dispatch gets `403`, and no model runs in the desk. [Agents over MCP](../../site/content/guide/api.md#agents-over-mcp)
+
+## Events and erasure
+
+Bind each gateway to its household and add an `events` section with subscribers to the provisioning policy. Each answer is then sent as a signed CloudEvent (`de.imsys.gateway.delivery.accepted`, `.failed`, `.superseded`) naming the metering point. A data-protection request erases the household from the CLI, or arrives as a signed `erasure@1` event on the inbound listener. [Events and erasure guide](../../site/content/guide/events.md)
 
 ```sh
 gwad installation set 0e5453540000000001 --metering-point DE0001234567890123456789012345678 --unit hp-1
@@ -65,6 +72,10 @@ gwad events list
 gwad erase metering-point DE0001234567890123456789012345678 --basis request
 ```
 
-[Events and erasure guide](../../site/content/guide/events.md)
+## Operations
 
-The service walkthrough includes fixture provisioning and device startup. The recovery lab accepts a dedicated test database through `GWAD_TEST_DATABASE_URL` or starts a disposable PostgreSQL container. [Service walkthrough](../../site/content/guide/services.md)
+`gwad ui ADDR --ops-listen ADDR` adds `/livez`, `/readyz` and OpenMetrics `/metrics` (prefixed `imsys_`) on a listener of their own. They carry counts, never a gateway, household or employee.
+
+Each release publishes `ghcr.io/hupe1980/imsys-gwad`, a distroless non-root image with attested build provenance and SBOMs in CycloneDX 1.6 and SPDX. [Deploy, back up and restore](../../site/content/guide/operations.md)
+
+The recovery tests take a dedicated database through `GWAD_TEST_DATABASE_URL` or start a disposable PostgreSQL container. [Service walkthrough](../../site/content/guide/services.md)

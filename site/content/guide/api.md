@@ -1,10 +1,10 @@
 +++
 title = "REST API"
-description = "Submit gateway reads with your own reference, retry safely, and watch the desk from an orchestrator."
+description = "Place delivery orders with your own reference, retry safely, connect a platform with your identity provider's tokens, and watch the desk from an orchestrator."
 weight = 13
 +++
 
-The GWA desk's REST API is the one its browser page uses. Another platform submits a read with its own reference, a dispatcher dispatches it, and the outcome arrives as a [signed event](../events/) that carries the same reference. Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details, and values are exact decimals.
+The GWA desk's REST API is the one its browser page uses. Another platform places an order with its own reference, a dispatcher dispatches it, and the gateway's answer arrives as a [signed event](../events/) that carries the same reference. The gateway delivers the meter values to its EMT, so no response or event of this API carries one (TR-03109-1 v2.0 §2.2.3). Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details.
 
 [OpenAPI 3.1 document](../../contracts/api/v1/openapi.json) · served by the desk at `/api/v1/openapi.json`
 
@@ -14,43 +14,85 @@ The browser desk is generated against the same document, so it cannot drift from
 
 | Operation | Method and path | Agent tool |
 | --- | --- | --- |
-| List reads | `GET /api/v1/reads` | `list_reads` (read) |
-| Submit a read | `POST /api/v1/reads` | none |
-| Show a read | `GET /api/v1/reads/{id}` | `get_read` (read) |
-| Dispatch a read | `POST /api/v1/reads/{id}/dispatches` | none |
-| Show a dispatch receipt | `GET /api/v1/reads/{id}/dispatches/{number}` | `get_dispatch` (read) |
-| Supersede a read | `POST /api/v1/reads/{id}/supersede` | none |
+| List orders | `GET /api/v1/orders` | `list_orders` (read) |
+| Place an order | `POST /api/v1/orders` | none |
+| Show an order | `GET /api/v1/orders/{id}` | `get_order` (read) |
+| Dispatch an order | `POST /api/v1/orders/{id}/dispatches` | none |
+| Show a dispatch receipt | `GET /api/v1/orders/{id}/dispatches/{number}` | `get_dispatch` (read) |
+| Supersede an order | `POST /api/v1/orders/{id}/supersede` | none |
 | List gateways | `GET /api/v1/gateways` | `list_gateways` (read) |
 | Show a gateway | `GET /api/v1/gateways/{recipient}` | `get_gateway` (read) |
 | Show the signed-in employee | `GET /api/v1/session` | none |
 
-Each read operation declares its tool name and the level `read` in `x-mcp`. An agent platform that derives tools from the document exposes those five operations and nothing else. Submitting, dispatching and superseding wake a gateway in someone's home, so they stay with people. The desk runs no model.
+Each read operation declares its tool name and the level `read` in `x-mcp`. An agent platform that derives tools from the document exposes those five operations and nothing else. Placing, dispatching and superseding wake a gateway in someone's home, so they stay with people.
 
-## Submit a read
+## Agents over MCP
+
+`gwad ui ADDR --mcp` serves those five tools at `/mcp` over the [Model Context Protocol](https://modelcontextprotocol.io/) Streamable HTTP transport. It answers JSON, keeps no session, and lists no other tool. Each tool takes the operation's parameters and returns its JSON response, typed by the same schema. A call runs through the REST API with the caller's credential, so an agent sees exactly the gateways its grant names.
+
+Give an agent an identity of its own with the viewer role: a [platform account](#platform-accounts) with role `viewer`, or on a local desk a viewer credential. A dispatcher's credential, a submitter account, or a workforce session that can dispatch gets `403`, because an agent that holds one could act on it outside MCP. Each call counts in the request metrics as the REST request it makes.
+
+An MCP client that speaks the MCP authorization profile needs only the URL: the `401` from `/mcp` names the desk's [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) metadata, which names your identity provider. The client asks it for a token for `https://desk.example.org/mcp` and calls again.
+
+```sh
+gwad account create ops-agent "Ops agent" viewer --issuer https://login.example.org/realms/stack \
+  --client ops-agent --all
+claude mcp add --transport http imsys https://desk.example.org/mcp
+```
+
+On a local desk without an identity provider, pass a viewer credential instead:
+
+```sh
+gwad grant ops-agent viewer --all      # prints the agent's bearer credential
+claude mcp add --transport http imsys http://127.0.0.1:8080/mcp \
+  --header "Authorization: Bearer $AGENT_KEY"
+```
+
+The desk runs no model, and nothing on a metering or control path reaches MCP.
+
+## Place an order
+
+An order asks the gateway for one of two things:
+
+| `kind` | The gateway | `window_start` |
+| --- | --- | --- |
+| `historic` | exports three consecutive quarter-hours from its profile history | the first quarter-hour, a multiple of 900 |
+| `on_demand` | reads its meter now and delivers the current reading | the current quarter-hour; it names the UTC day |
 
 Send your reference as `client_reference` in the body and again in `Idempotency-Key`. The header is a quoted string, as in the IETF draft; the bare value works too.
 
 ```sh
-curl -sS http://127.0.0.1:8080/api/v1/reads \
+curl -sS http://127.0.0.1:8080/api/v1/orders \
   -H "Authorization: Bearer $GWAD_CREDENTIAL" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: "order-2026-11-30-0173"' \
-  -d '{"client_reference":"order-2026-11-30-0173","recipient":"0e5453540000000001","revision":1,"window_start":0}'
+  -d '{"client_reference":"order-2026-11-30-0173","recipient":"0e5453540000000001","revision":1,"kind":"historic","window_start":0}'
 ```
 
-The answer is `201 Created` with the read and its `Location`. A reference is 1 to 128 printable ASCII characters without a space at either end, and the desk compares it byte for byte. It belongs to the employee who sent it, so two employees can use the same reference.
+The answer is `201 Created` with the order and its `Location`. A reference is 1 to 128 printable ASCII characters without a space at either end, and the desk compares it byte for byte. It belongs to the employee who sent it, so two employees can use the same reference.
 
 | You send | The desk answers |
 | --- | --- |
-| The same request again | `201` with the same read: a lost response is safe to repeat |
-| The same reference for another gateway, revision or window | `422`: choose a new reference |
+| The same request again | `201` with the same order: a lost response is safe to repeat |
+| The same reference for another gateway, revision, kind or window | `422`: choose a new reference |
 | No reference, or no `Idempotency-Key` | `400` |
 | An `Idempotency-Key` that differs from `client_reference` | `400` |
 | A repeat while the first request still holds the reference | `409` with `Retry-After`: repeat it unchanged |
 
-The desk remembers a reference for as long as the read exists, and it never deletes reads. A reference is therefore never executed twice, however late it comes back.
+The desk remembers a reference for as long as the order exists, and it never deletes orders. A reference is therefore never executed twice, however late it comes back.
 
-The response is only an acknowledgement. Dispatch the read with `POST /api/v1/reads/{id}/dispatches` and `{"after": 0}`, then follow the `Location` of the `202` receipt, or wait for `de.imsys.gateway.read.completed` or `…failed` with your `client_reference` in `data` and `subject`.
+The response is only an acknowledgement. Dispatch the order with `POST /api/v1/orders/{id}/dispatches` and `{"after": 0}`, then follow the `Location` of the `202` receipt, or wait for `de.imsys.gateway.delivery.accepted` or `…failed` with your `client_reference` in `data` and `subject`.
+
+## The gateway's answer
+
+| `state` | Means |
+| --- | --- |
+| `pending` | Not yet answered: dispatch it, or it waits for its gateway |
+| `accepted` | The gateway took the order and delivers the signed, encrypted values to its EMT |
+| `failed` | The gateway refused. `failure` is `meter_unavailable` or `refused`; `refusal` is its WAN-API code, such as `TST.1.0` |
+| `superseded` | A reviewed successor on a newer gateway revision replaced it |
+
+Only the gateway's framed answer counts. A connection that ends before it leaves the order `pending`, so a dispatcher can try again without sending it twice. Whether the values reached the EMT is the EMT's to confirm; it keeps a repeated delivery of the same values once.
 
 ## Problem details
 
@@ -58,14 +100,48 @@ Every error is `application/problem+json`: the desk's own refusals, the desk she
 
 ```json
 {"type": "about:blank", "title": "Unprocessable Entity", "status": 422,
- "detail": "this client reference already names a read of another gateway, revision or window"}
+ "detail": "this client reference already names an order of another gateway, revision, kind or window"}
 ```
 
 `detail` is written for the person at the desk. Decide by `status`, and honour `Retry-After` on `409`, `429` and `503`.
 
 ## Credentials
 
-On a local desk, `gwad grant` prints a bearer credential that is valid for eight hours. A workforce desk accepts its OpenID Connect session, and writes also need the `X-CSRF-Token` from `GET /api/v1/session`. See [workforce sign-in](../workforce/).
+On a local desk, `gwad grant` prints a bearer credential that is valid for eight hours. A workforce desk accepts its OpenID Connect session, and writes also need the `X-CSRF-Token` from `GET /api/v1/session`. See [workforce sign-in](../workforce/). Platforms use [accounts](#platform-accounts).
+
+On a local desk, and on any desk with platform accounts, a `401` carries `WWW-Authenticate: Bearer`, with `error="invalid_token"` when the request presented a token the desk refused.
+
+## Platform accounts
+
+Another platform, such as an MSB's market platform placing orders or an agent platform reading, reaches the desk with an access token from your identity provider. The desk issues and stores no secret for it. An administrator binds the platform's OAuth client to an account with a role and a scope; the binding grants access, so revoking it ends access at once.
+
+| Role | May |
+| --- | --- |
+| `viewer` | Call the read operations and the MCP tools |
+| `submitter` | Also place orders (`POST /api/v1/orders`) |
+
+No account dispatches or supersedes: dispatch wakes a gateway in someone's home, so a person decides. An account's orders name it as `created_by_id`, and the dispatcher who decides appears on the receipt and as the actor of the delivery event.
+
+1. Name the issuers in a file and point `GWAD_ACCOUNTS_CONFIG` at it. The desk reads each issuer's RFC 8414 or OpenID Connect metadata and its keys at start. `ca_file` is optional, and is the only trust anchor for that issuer when set.
+
+   ```json
+   {"issuers": [{"issuer": "https://login.example.org/realms/stack"}]}
+   ```
+
+2. Bind the client:
+
+   ```sh
+   gwad account create mako "mako MSB" submitter \
+     --issuer https://login.example.org/realms/stack --client mako-msb 0e5453540000000001
+   gwad account list
+   gwad account revoke mako
+   ```
+
+3. The platform asks its identity provider for a client-credentials token with the desk as resource (RFC 8707) and sends it as `Authorization: Bearer`.
+
+The desk accepts a token only in the [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068) profile: `typ` `at+jwt`, signed with RS256, PS256 or ES256 by a key the issuer publishes, `iss` a configured issuer, `aud` the desk's origin or its `/mcp`, `exp` in the future, and a `client_id` (or `azp`) bound to an active account. Anything else gets `401`. It keeps only the token's SHA-256, until the token expires. `GET /.well-known/oauth-protected-resource` (and `…/mcp`) answer the [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) metadata: the desk as resource and the configured issuers.
+
+A revoked account keeps its name on its orders, and its client cannot be bound again. `just demo` starts a lab issuer and binds `mako`; it prints the `curl` that fetches a token.
 
 ## Probes and metrics
 
@@ -83,12 +159,22 @@ gwad ui 127.0.0.1:8080 --ops-listen 0.0.0.0:9464
 
 | Metric | Meaning |
 | --- | --- |
-| `gwad_build_info{version}` | The running version |
-| `gwad_http_requests_total{route,status}` | API requests by route template |
-| `gwad_http_request_duration_seconds{route}` | API latency |
-| `gwad_dispatch_enabled` | 1 when the desk owns its callback listeners |
-| `gwad_database_up` | 1 when the last scrape reached PostgreSQL |
-| `gwad_dispatch_receipts_open` | Receipts queued, running or waiting to retry (the desk admits 1,000) |
-| `gwad_events_undelivered{subscriber}` | Events a configured subscriber has not acknowledged |
+| `imsys_build_info{version}` | The running version |
+| `imsys_http_server_requests_total{route,status}` | API requests by route template |
+| `imsys_http_server_request_duration_seconds{route}` | API latency |
+| `imsys_dispatch_enabled` | 1 when the desk owns its callback listeners |
+| `imsys_database_up` | 1 when the last scrape reached PostgreSQL |
+| `imsys_dispatch_receipts_open` | Receipts queued, running or waiting to retry (the desk admits 1,000) |
+| `imsys_events_undelivered{subscriber}` | Events a configured subscriber has not acknowledged |
+| `imsys_authentications_total{kind,outcome}` | Authentications by `credential`, `session` or `account`, and `accepted`, `refused` or `unavailable` |
 
-Labels carry route templates and configured subscriber names only, never a gateway, metering point, employee or reading. The listener answers nothing else, so it may bind a non-loopback address while the desk stays on loopback.
+Labels carry route templates and configured subscriber names only, never a gateway, metering point, employee, account or value. The listener answers nothing else, so it may bind a non-loopback address while the desk stays on loopback.
+
+Every platform of the stack prefixes its metrics with its own name; the scrape job names the service:
+
+```yaml
+scrape_configs:
+  - job_name: gwad
+    static_configs:
+      - targets: ["gwad:9464"]
+```

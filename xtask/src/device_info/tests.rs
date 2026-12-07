@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-const XML: &str = include_str!("../../../crates/gwa-core/tests/fixtures/device-info-synthetic.xml");
+const XML: &str = include_str!("../../../crates/smgw-wan/tests/fixtures/device-info-synthetic.xml");
 
 fn document(case: &Case<'_>) -> Value {
     json!({

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.8.0
+
+The administrator orders, the gateway delivers: `gwad` never holds a meter value (TR-03109-1 v2.0 §2.2.3, PP-0073 FDP_ACF.1.4).
+
+### Crates
+
+- **Breaking:** `smgw-wan` (new) replaces `gwa-core` and the `smgw` `management` feature. `trigger`: WAN-API 2.0.0 delivery orders, historic (`requestHistoricMeterReadings`) or on demand (`objects/01005e31803b`), and the gateway's `cor:error` refusal. `state`: bounded decoders for time sync, security module, firmware update, visible wM-Bus meters and the system and calibration logs, each bound to the commissioned logical device; the consumer log has no path. `gwa`: sign a wake-up, take the pinned callback on a shared listener, run an order or any exchange. `emt` (`cms`): INFO-REPORT sealing and opening, with a digest that recognizes a repeated delivery.
+- `gwa-service` (new, D-023): the HTTP shell of an administrator's desk, with `mcp` (read operations as MCP tools generated from the OpenAPI `x-mcp` declarations) and `oauth` (RFC 9068 access tokens, RFC 9728 metadata, RFC 6750 challenges).
+- `gwa-events`: typed `data` (`serde`), a strict envelope that refuses a lowered classification (`envelope`) and the embedded schemas (`schema`). The default build stays dependency-free and `no_std`.
+- `smgw-cls`: iec61850-kit 0.9; the `zaehlzeit` feature expands a Module 3 Zählzeitdefinition into a `TariffSchedule` with metering 0.34's Berlin calendar, holidays and daylight-saving rules.
+- **Breaking:** aws-lc-rs is the only rustls provider; `cargo deny` bans ring. The bare-metal crates link no TLS provider.
+
+### Administrator (`gwad`, not published)
+
+- **Breaking:** `/api/v1/orders` with a required `kind` (`historic`, `on_demand`) replaces reads; the desk records only the gateway's answer. Events: `de.imsys.gateway.delivery.accepted`, `.failed`, `.superseded`, none with a value. MCP tools: `list_orders`, `get_order`.
+- Platform accounts (D-019): `gwad account create|list|revoke` binds an OAuth client to `viewer` or `submitter` and a scope. `gwad ui --mcp` serves the read operations at `/mcp` to viewers.
+- **Breaking:** metrics are prefixed `imsys_`; the inbox deduplicates per sender (`409`); every event names its cause in `authtype` and `authid` (CE-10).
+- Backup and restore are documented and drilled in CI. Run `deploy/after-restore.sql` once on a restored database.
+
+### Simulators
+
+- `emt-sim` opens each delivery only from its commissioned gateway and keeps a repeated delivery once. `smgw-sim` answers orders and delivers to it.
+
+### Release
+
+- Each release publishes `ghcr.io/hupe1980/imsys-gwad` (distroless, non-root) with build provenance and two attested SBOMs: CycloneDX 1.6 for `gwad`'s dependencies (BSI TR-03183-2) and SPDX 2.3 for the image. Every workflow action is pinned to a commit SHA.
+
 ## 0.7.0
 
 - **Breaking:** `smgw-lmn` requires mbus-kit 0.4, which it re-exports as `smgw_lmn::mbus::protocol`. The OMS import behaves as before.

@@ -4,8 +4,8 @@ import { Button as AriaButton, Input, Label, TextField } from "react-aria-compon
 
 const pills: Record<string, [string, string]> = {
   pending: ["Pending", "bg-warn-soft text-warn"],
-  succeeded: ["Completed", "bg-ok-soft text-ok"],
-  meter_unavailable: ["Meter unavailable", "bg-danger-soft text-danger"],
+  accepted: ["Accepted", "bg-ok-soft text-ok"],
+  failed: ["Refused", "bg-danger-soft text-danger"],
   superseded: ["Superseded", "bg-quiet-soft text-quiet"],
   changed: ["Target changed", "bg-danger-soft text-danger"],
   queued: ["Queued", "bg-info-soft text-info"],
@@ -20,9 +20,15 @@ const pills: Record<string, [string, string]> = {
 
 export const states: Record<string, string> = {
   pending: "Pending",
-  succeeded: "Completed",
-  meter_unavailable: "Meter unavailable",
+  accepted: "Accepted",
+  failed: "Refused",
   superseded: "Superseded",
+};
+
+/** What the gateway is asked to do; it delivers the values to its EMT either way. */
+export const kinds: Record<string, string> = {
+  historic: "Historic export",
+  on_demand: "On-demand delivery",
 };
 
 export const dispatchStates: Record<string, string> = {

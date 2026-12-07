@@ -5,8 +5,8 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use smgw::taf15::Record;
 use smgw_lmn::simulator::Protocol;
+use smgw_wan::Record;
 use std::{
     collections::VecDeque,
     net::SocketAddr,
@@ -31,6 +31,7 @@ impl Monitor {
         callback: SocketAddr,
         meter: SocketAddr,
         protocol: Protocol,
+        emt: SocketAddr,
     ) -> Shared {
         let recipient = recipient
             .iter()
@@ -42,7 +43,7 @@ impl Monitor {
             records: vec![],
             window: None,
             events: VecDeque::new(),
-            config: json!({"recipient":recipient,"udp":udp,"callback":callback,"meter":meter,"protocol":protocol.name()}),
+            config: json!({"recipient":recipient,"udp":udp,"callback":callback,"meter":meter,"protocol":protocol.name(),"emt":emt}),
         };
         monitor.event("Gateway listening");
         Arc::new(Mutex::new(monitor))

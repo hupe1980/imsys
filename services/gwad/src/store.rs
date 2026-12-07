@@ -1,4 +1,5 @@
 pub mod access;
+pub mod accounts;
 mod dispatch;
 pub(crate) mod identity;
 pub(crate) mod installation;
@@ -9,7 +10,7 @@ pub(crate) mod receipts;
 mod rollover;
 
 use super::Result;
-use gwa_core::{ProfileWindow, Record};
+use smgw_wan::{ProfileWindow, transport::Answer, trigger::Refusal};
 use sqlx::{
     Connection, PgConnection, Row,
     postgres::{PgConnectOptions, PgSslMode},
@@ -23,6 +24,7 @@ pub struct Job {
     pub recipient: [u8; 9],
     pub pin: [u8; 32],
     pub revision: i64,
+    pub kind: Kind,
     pub window: ProfileWindow,
     pub state: State,
     pub predecessor: Option<i64>,
@@ -32,15 +34,52 @@ pub struct Job {
     pub replaced_by_id: Option<String>,
     pub client_reference: Option<String>,
     pub metering_point: Option<String>,
-    /// The readings were erased with the household's installation (033).
+    /// The household's installation was erased (033).
     pub erased: bool,
+}
+
+/// What the gateway delivers to its EMT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The three-slot window, exported from the profile's history.
+    Historic,
+    /// The current reading, delivered now (the window's first slot names the day).
+    OnDemand,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Historic => "historic",
+            Kind::OnDemand => "on_demand",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "historic" => Some(Kind::Historic),
+            "on_demand" => Some(Kind::OnDemand),
+            _ => None,
+        }
+    }
+
+    /// The WAN-API order for the lab gateway's one processing profile.
+    pub fn order(self, window: ProfileWindow) -> std::io::Result<smgw_wan::trigger::Trigger> {
+        use smgw_wan::trigger::{LAB_DEVICE, LAB_EMT, Trigger, lab_profile};
+        match self {
+            Kind::Historic => Ok(Trigger::historic(lab_profile(), window)),
+            Kind::OnDemand => Trigger::on_demand(LAB_DEVICE, LAB_EMT, window.first()),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum State {
     Pending,
-    Succeeded(Vec<Record>),
-    MeterUnavailable,
+    /// The gateway accepted the order and delivers to its EMT.
+    Accepted,
+    /// The gateway refused the order.
+    Failed(Refusal),
     Superseded {
         successor: i64,
         replacement_pin: [u8; 32],
@@ -84,7 +123,7 @@ pub struct Reused;
 impl std::fmt::Display for Reused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "this client reference already names a read of another gateway, revision or window",
+            "this client reference already names an order of another gateway, revision, kind or window",
         )
     }
 }
@@ -106,10 +145,11 @@ async fn matching_submission(
     key: &str,
     gateway_id: i64,
     revision: Option<i64>,
+    kind: Kind,
     window: ProfileWindow,
 ) -> Result<Option<i64>> {
     let row = sqlx::query(
-        "SELECT id,gateway_id,revision,first_utc FROM gwad.jobs WHERE created_by=$1 AND request_key=$2",
+        "SELECT id,gateway_id,revision,kind,first_utc FROM gwad.jobs WHERE created_by=$1 AND request_key=$2",
     )
     .bind(actor).bind(key).fetch_optional(db).await?;
     let Some(row) = row else {
@@ -118,6 +158,7 @@ async fn matching_submission(
     let original_revision: i64 = row.try_get("revision")?;
     if row.try_get::<i64, _>("gateway_id")? != gateway_id
         || row.try_get::<i64, _>("first_utc")? != window.first()
+        || row.try_get::<&str, _>("kind")? != kind.as_str()
         || revision.is_some_and(|r| r != original_revision)
     {
         return Err(Reused.into());
@@ -181,6 +222,7 @@ impl Store {
         key: &str,
         recipient: [u8; 9],
         revision: Option<i64>,
+        kind: Kind,
         window: ProfileWindow,
     ) -> Result<Job> {
         if !valid_reference(key) {
@@ -205,9 +247,17 @@ impl Store {
         .await?
         .ok_or("unknown gateway recipient")?;
         let label =
-            access::authorize_write(&mut tx, self.credential.as_deref(), gateway_id).await?;
-        if let Some(id) =
-            matching_submission(&mut tx, &self.actor, key, gateway_id, revision, window).await?
+            access::authorize_write(&mut tx, self.credential.as_deref(), gateway_id, false).await?;
+        if let Some(id) = matching_submission(
+            &mut tx,
+            &self.actor,
+            key,
+            gateway_id,
+            revision,
+            kind,
+            window,
+        )
+        .await?
         {
             tx.commit().await?;
             return self.get(id).await;
@@ -218,9 +268,9 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "INSERT INTO gwad.jobs(request_key,client_reference,metering_point,gateway_id,revision,peer_pin,first_utc,created_by,created_label)
+            "INSERT INTO gwad.jobs(request_key,client_reference,metering_point,gateway_id,revision,peer_pin,kind,first_utc,created_by,created_label)
              SELECT $1,$1,(SELECT metering_point FROM gwad.installations i WHERE i.gateway_id=g.id),
-                    g.id,r.revision,r.peer_pin,$4,$5,$6 FROM gwad.gateways g
+                    g.id,r.revision,r.peer_pin,$7,$4,$5,$6 FROM gwad.gateways g
              JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
              WHERE g.id=$2 AND r.active AND ($3::bigint IS NULL OR r.revision=$3)
              ON CONFLICT (created_by,request_key) DO NOTHING",
@@ -231,18 +281,27 @@ impl Store {
         .bind(window.first())
         .bind(&self.actor)
         .bind(label)
+        .bind(kind.as_str())
         .execute(&mut *tx)
         .await?;
-        let id = matching_submission(&mut tx, &self.actor, key, gateway_id, revision, window)
-            .await?
-            .ok_or("recipient retired or revision changed; review the current target")?;
+        let id = matching_submission(
+            &mut tx,
+            &self.actor,
+            key,
+            gateway_id,
+            revision,
+            kind,
+            window,
+        )
+        .await?
+        .ok_or("recipient retired or revision changed; review the current target")?;
         tx.commit().await?;
         self.get(id).await
     }
 
     pub async fn get(&mut self, id: i64) -> Result<Job> {
         let row = sqlx::query(
-            "SELECT j.created_by,j.created_label,j.replaced_by,j.replaced_label,j.gateway_id,j.revision, g.recipient, j.peer_pin, j.first_utc, j.state, j.successor_id,
+            "SELECT j.created_by,j.created_label,j.replaced_by,j.replaced_label,j.gateway_id,j.revision, g.recipient, j.peer_pin, j.kind, j.first_utc, j.state, j.refusal, j.successor_id,
                     j.rollover_reason, child.peer_pin AS replacement_pin, parent.id AS predecessor,
                     j.client_reference, j.metering_point, j.erased_at IS NOT NULL AS erased
              FROM gwad.jobs j JOIN gwad.gateways g ON g.id = j.gateway_id
@@ -254,46 +313,24 @@ impl Store {
         .bind(self.credential.as_deref())
         .fetch_optional(&mut self.db)
         .await?
-        .ok_or("unknown GWA job ID")?;
+        .ok_or("unknown order ID")?;
         let window = ProfileWindow::new(row.try_get("first_utc")?)?;
         let state = match row.try_get::<&str, _>("state")? {
             "pending" => State::Pending,
-            "meter_unavailable" => State::MeterUnavailable,
+            "accepted" => State::Accepted,
+            "failed" => State::Failed(row.try_get::<&str, _>("refusal")?.parse()?),
             "superseded" => State::Superseded {
                 successor: row.try_get("successor_id")?,
                 reason: row.try_get("rollover_reason")?,
                 replacement_pin: row.try_get::<&[u8], _>("replacement_pin")?.try_into()?,
             },
-            "succeeded" => {
-                let mut records = Vec::new();
-                for r in sqlx::query(
-                    "SELECT reference_utc, measured_utc, coefficient::text, scale, meter_status
-                    FROM gwad.records WHERE job_id=$1 ORDER BY reference_utc LIMIT 4",
-                )
-                .bind(id)
-                .fetch_all(&mut self.db)
-                .await?
-                {
-                    records.push(Record {
-                        reference_utc: r.try_get("reference_utc")?,
-                        measured_utc: r.try_get("measured_utc")?,
-                        coefficient: r.try_get::<&str, _>("coefficient")?.parse()?,
-                        scale: r.try_get::<i16, _>("scale")?.try_into()?,
-                        meter_status: r
-                            .try_get::<Option<i64>, _>("meter_status")?
-                            .map(u32::try_from)
-                            .transpose()?,
-                    });
-                }
-                window.validate(&records)?;
-                State::Succeeded(records)
-            }
             _ => return Err("invalid persisted job state".into()),
         };
         Ok(Job {
             id,
             gateway_id: row.try_get("gateway_id")?,
             revision: row.try_get("revision")?,
+            kind: Kind::parse(row.try_get("kind")?).ok_or("invalid persisted order kind")?,
             recipient: row.try_get::<&[u8], _>("recipient")?.try_into()?,
             pin: row.try_get::<&[u8], _>("peer_pin")?.try_into()?,
             window,
@@ -321,7 +358,6 @@ impl Store {
             store: self,
             id: job.id,
             gateway_id: job.gateway_id,
-            window: job.window,
             attempt: None,
             receipt: None,
         })
@@ -333,7 +369,6 @@ pub struct Worker {
     store: Store,
     id: i64,
     gateway_id: i64,
-    window: ProfileWindow,
     attempt: Option<i64>,
     receipt: Option<i32>,
 }
@@ -358,9 +393,13 @@ impl Worker {
             return Err("this worker already reserved a dispatch".into());
         }
         let mut tx = self.store.db.begin().await?;
-        let label =
-            access::authorize_write(&mut tx, self.store.credential.as_deref(), self.gateway_id)
-                .await?;
+        let label = access::authorize_write(
+            &mut tx,
+            self.store.credential.as_deref(),
+            self.gateway_id,
+            true,
+        )
+        .await?;
         // Admission locks this same job, so its commit is ordered against a one-shot reservation.
         sqlx::query("SELECT FROM gwad.jobs WHERE id=$1 FOR UPDATE")
             .bind(self.id)
@@ -405,31 +444,33 @@ impl Worker {
         Ok(Some(now))
     }
 
-    pub async fn finish(&mut self, outcome: gwa_core::ReadOutcome) -> Result<()> {
+    pub async fn finish(&mut self, answer: Answer) -> Result<()> {
         let attempt = self.attempt.ok_or("no dispatch reserved by this worker")?;
-        let (state, rows) = match outcome {
-            gwa_core::ReadOutcome::Profile(rows) => {
-                self.window.validate(&rows)?;
-                ("succeeded", rows)
-            }
-            gwa_core::ReadOutcome::MeterUnavailable => ("meter_unavailable", Vec::new()),
+        let refusal = match &answer {
+            Answer::Accepted => None,
+            Answer::Refused(refusal) => Some(refusal.to_string()),
+        };
+        let state = if refusal.is_some() {
+            "failed"
+        } else {
+            "accepted"
         };
         let mut tx = self.store.db.begin().await?;
-        // A household erased while its read was in flight keeps no readings and gets no event.
+        // A household erased while its order was in flight gets no event.
         let erased: Option<bool> = sqlx::query_scalar(
-            "UPDATE gwad.jobs j SET state=$2 FROM gwad.gateways g
+            "UPDATE gwad.jobs j SET state=$2, refusal=$4 FROM gwad.gateways g
             WHERE j.id=$1 AND j.state='pending' AND g.id=j.gateway_id AND g.last_second=$3
             RETURNING j.erased_at IS NOT NULL",
         )
         .bind(self.id)
         .bind(state)
         .bind(attempt)
+        .bind(&refusal)
         .fetch_optional(&mut *tx)
         .await?;
         let Some(erased) = erased else {
-            return Err("dispatch reservation is stale or job is terminal".into());
+            return Err("dispatch reservation is stale or the order is terminal".into());
         };
-        let rows = if erased { Vec::new() } else { rows };
         if let Some(number) = self.receipt {
             let updated = sqlx::query(
                 "UPDATE gwad.dispatch_receipts
@@ -447,27 +488,8 @@ impl Worker {
         } else {
             dispatch::close_external(&mut tx, self.id, "external_completion").await?;
         }
-        for r in &rows {
-            sqlx::query(
-                "INSERT INTO gwad.records
-                 (job_id, reference_utc, measured_utc, coefficient, scale, meter_status)
-                 VALUES ($1, $2, $3, $4::text::numeric, $5, $6)",
-            )
-            .bind(self.id)
-            .bind(r.reference_utc)
-            .bind(r.measured_utc)
-            .bind(r.coefficient.to_string())
-            .bind(i16::from(r.scale))
-            .bind(r.meter_status.map(i64::from))
-            .execute(&mut *tx)
-            .await?;
-        }
         if !erased {
-            let outcome = match state {
-                "succeeded" => crate::events::store::Outcome::Completed(&rows),
-                _ => crate::events::store::Outcome::Failed,
-            };
-            crate::events::store::read_outcome(&mut tx, self.id, outcome).await?;
+            crate::events::store::order_outcome(&mut tx, self.id, &answer, None).await?;
         }
         tx.commit().await?;
         self.attempt = None;

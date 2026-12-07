@@ -1,7 +1,9 @@
 //! Probes and metrics for an orchestrator, on a listener of their own (OPS-1):
-//! `/livez`, `/readyz` and OpenMetrics `/metrics`. They carry counts, never a
-//! gateway, metering point, employee or reading, and nothing else answers there,
-//! so the desk itself stays on loopback behind its credentials.
+//! `/livez`, `/readyz` and OpenMetrics `/metrics`. Metric names carry the
+//! platform's `imsys_` prefix; the scraper's `job` label names the service.
+//! They carry counts, never a gateway, metering point, employee or reading, and
+//! nothing else answers there, so the desk itself stays on loopback behind its
+//! credentials.
 use crate::Result;
 use axum::{
     Router,
@@ -44,6 +46,12 @@ struct RouteLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct AuthenticationLabels {
+    kind: &'static str,
+    outcome: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct SubscriberLabels {
     subscriber: String,
 }
@@ -66,6 +74,7 @@ pub(crate) struct Ops {
     database_up: Gauge,
     receipts_open: Gauge,
     undelivered: Family<SubscriberLabels, Gauge>,
+    authentications: Family<AuthenticationLabels, Counter>,
     /// One database check at a time: concurrent probes and scrapes reuse the
     /// last result, so a flood on this listener cannot drain the pool that
     /// employee sign-in shares.
@@ -78,23 +87,23 @@ fn latency_histogram() -> Histogram {
 
 impl Ops {
     pub(crate) fn new(pool: PgPool, subscribers: Vec<String>, dispatch: bool) -> Arc<Self> {
-        let mut registry = Registry::with_prefix("gwad");
+        let mut registry = Registry::with_prefix("imsys");
         registry.register(
             "build",
-            "The gwad version",
+            "The gwad version; the scraper's job label names the service",
             Info::new(BuildLabels {
                 version: env!("CARGO_PKG_VERSION"),
             }),
         );
         let requests = Family::<RequestLabels, Counter>::default();
         registry.register(
-            "http_requests",
+            "http_server_requests",
             "API requests by route template and status",
             requests.clone(),
         );
         let latency: Latency = Family::new_with_constructor(latency_histogram);
         registry.register_with_unit(
-            "http_request_duration",
+            "http_server_request_duration",
             "API latency by route template",
             Unit::Seconds,
             latency.clone(),
@@ -124,6 +133,12 @@ impl Ops {
             "Events a configured subscriber has not acknowledged",
             undelivered.clone(),
         );
+        let authentications = Family::<AuthenticationLabels, Counter>::default();
+        registry.register(
+            "authentications",
+            "API authentications by kind (credential, session, account) and outcome",
+            authentications.clone(),
+        );
         Arc::new(Self {
             registry,
             pool,
@@ -133,8 +148,16 @@ impl Ops {
             database_up,
             receipts_open,
             undelivered,
+            authentications,
             checking: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Count one authentication; the labels never name a person, account or token.
+    pub(crate) fn authenticated(&self, kind: &'static str, outcome: &'static str) {
+        self.authentications
+            .get_or_create(&AuthenticationLabels { kind, outcome })
+            .inc();
     }
 
     async fn database(&self) -> bool {
@@ -244,7 +267,7 @@ pub(crate) async fn listen(address: SocketAddr, ops: Arc<Ops>) -> Result<()> {
 }
 
 /// Count each API request and its latency by route template and status. The
-/// template (`/api/v1/reads/{id}`) is the only label, never the raw path.
+/// template (`/api/v1/orders/{id}`) is the only label, never the raw path.
 pub(crate) async fn track(State(ops): State<Arc<Ops>>, req: Request, next: Next) -> Response {
     let route = req
         .extensions()
@@ -302,15 +325,15 @@ mod tests {
             fetch(&app, "/readyz").await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        for path in ["/", "/api/v1/reads", "/api/v1/openapi.json"] {
+        for path in ["/", "/api/v1/orders", "/api/v1/openapi.json"] {
             assert_eq!(fetch(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
         }
         let (status, text) = fetch(&app, "/metrics").await;
         assert_eq!(status, StatusCode::OK);
         for line in [
-            "gwad_build_info{version=",
-            "gwad_dispatch_enabled 1",
-            "gwad_database_up 0",
+            "imsys_build_info{version=",
+            "imsys_dispatch_enabled 1",
+            "imsys_database_up 0",
             "# EOF",
         ] {
             assert!(text.contains(line), "{line} missing in\n{text}");
@@ -333,24 +356,22 @@ mod tests {
     async fn requests_are_labelled_by_template_never_by_path() {
         let ops = ops();
         let api = Router::new()
-            .route("/api/v1/reads/{id}", get(|| async { "read" }))
+            .route("/api/v1/orders/{id}", get(|| async { "order" }))
             .route_layer(middleware::from_fn_with_state(ops.clone(), track));
         for id in [
             "1",
             "0e5453540000000001",
             "DE0001234567890123456789012345678",
         ] {
-            fetch(&api, &format!("/api/v1/reads/{id}")).await;
+            fetch(&api, &format!("/api/v1/orders/{id}")).await;
         }
         let (_, text) = fetch(&ops.router(), "/metrics").await;
-        assert!(
-            text.contains(r#"gwad_http_requests_total{route="/api/v1/reads/{id}",status="200"} 3"#)
-        );
-        assert!(
-            text.contains(
-                "gwad_http_request_duration_seconds_count{route=\"/api/v1/reads/{id}\"} 3"
-            )
-        );
+        assert!(text.contains(
+            r#"imsys_http_server_requests_total{route="/api/v1/orders/{id}",status="200"} 3"#
+        ));
+        assert!(text.contains(
+            "imsys_http_server_request_duration_seconds_count{route=\"/api/v1/orders/{id}\"} 3"
+        ));
         for private in ["0e5453540000000001", "DE0001234567890123456789012345678"] {
             assert!(!text.contains(private), "{private} leaked into metrics");
         }

@@ -3,12 +3,13 @@
 mod background;
 mod commission;
 mod events;
+mod mcp;
 mod ops;
 mod store;
 mod ui;
 mod workforce;
 
-use gwa_core::{ProfileWindow, parse_recipient};
+use smgw_wan::{ProfileWindow, parse_recipient};
 use std::{
     env,
     ffi::OsStr,
@@ -17,25 +18,28 @@ use std::{
     process::ExitCode,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use store::{Job, State, Store, Worker};
+use store::{Job, Kind, State, Store, Worker};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const HELP: &str = "Usage:
-  gwad ui LISTEN_TCP [--desk DIR] [--ops-listen ADDR]
+  gwad ui LISTEN_TCP [--desk DIR] [--ops-listen ADDR] [--mcp]
   gwad init
   gwad inventory preview MANIFEST
   gwad inventory apply REVIEW REQUEST_ID --reason TEXT
   gwad inventory receipt REQUEST_ID
   gwad grant EMPLOYEE viewer|dispatcher RECIPIENT...|--all
   gwad revoke EMPLOYEE
+  gwad account create NAME LABEL viewer|submitter --issuer ISSUER --client CLIENT_ID RECIPIENT...|--all
+  gwad account list
+  gwad account revoke NAME
   gwad workforce grant ISSUER SUBJECT EMPLOYEE_ID LABEL viewer|dispatcher RECIPIENT...|--all|--none
   gwad workforce rename EMPLOYEE_ID LABEL
   gwad workforce disable ISSUER SUBJECT
-  gwad submit KEY RECIPIENT [--window-start UTC]
-  gwad run JOB_ID
-  gwad get JOB_ID
-  gwad supersede JOB_ID REVISION --reason TEXT
+  gwad submit KEY RECIPIENT [--on-demand] [--window-start UTC]
+  gwad run ORDER_ID
+  gwad get ORDER_ID
+  gwad supersede ORDER_ID REVISION --reason TEXT
   gwad installation set RECIPIENT --metering-point ID [--unit ID]...
   gwad installation get RECIPIENT
   gwad erase metering-point|unit|device ID --basis BASIS [--client-reference REF]
@@ -46,13 +50,18 @@ Set GWAD_DATABASE_URL and initialize a fresh database with gwad init.
 The desk serves its REST API under /api/v1 (OpenAPI at /api/v1/openapi.json).
 --desk serves the built desk (web/desk/dist, `just desk`); without it the desk is API-only.
 --ops-listen serves /livez, /readyz and /metrics; they carry counts only.
+--mcp serves the read operations as MCP tools at /mcp, for viewer credentials.
+An account binds a platform's OAuth client to a role: a viewer reads, a submitter also
+places orders; neither dispatches. Its token comes from an issuer in GWAD_ACCOUNTS_CONFIG.
 Set GWAD_PROVISIONING to the trusted local policy when commissioning or dispatching.
 Preview the manifest before applying it. The receipt records the reviewed changes.
-Submit binds the current active gateway revision. A read covers three quarter-hours.
+Submit orders the gateway to deliver to its EMT, bound to the current active revision:
+by default the three quarter-hours from its history, with --on-demand the current reading.
+The readings go from the gateway to the EMT; gwad records only whether it accepted.
 After a route change, review the current revision before creating a successor.
-Run uses the commissioned addresses. A read that fails in transit remains pending.
-Bind a gateway's installation before reading it, so read events name the metering point.
-Erase deletes the installation's readings and binding and emits erasure@1.
+Run uses the commissioned addresses. An order that fails in transit remains pending.
+Bind a gateway's installation first, so delivery events name the metering point.
+Erase removes the installation's binding and order snapshots and emits erasure@1.
 BASIS is request, retention-ended, consent-withdrawn, objection, order or other.";
 
 fn loopback(value: &OsStr) -> Result<SocketAddr> {
@@ -72,7 +81,7 @@ fn job_id(value: &OsStr) -> Result<i64> {
         .filter(|text| text.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|text| text.parse().ok())
         .filter(|&id| id > 0)
-        .ok_or_else(|| "JOB_ID must be a positive integer".into())
+        .ok_or_else(|| "ORDER_ID must be a positive integer".into())
 }
 
 fn write_hex(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
@@ -86,20 +95,22 @@ fn print_job(job: &Job) -> io::Result<()> {
     let mut output = io::stdout().lock();
     let state = match &job.state {
         State::Pending => "pending",
+        State::Accepted => "accepted",
+        State::Failed(_) => "failed",
         State::Superseded { .. } => "superseded",
-        State::Succeeded(_) => "completed",
-        State::MeterUnavailable => "failed",
     };
     writeln!(
         output,
-        "JOB id={} state={state} revision={}",
-        job.id, job.revision
+        "ORDER id={} kind={} state={state} revision={}",
+        job.id,
+        job.kind.as_str(),
+        job.revision
     )?;
     if let Some(point) = &job.metering_point {
         writeln!(output, "INSTALLATION metering_point={point:?}")?;
     }
     if job.erased {
-        writeln!(output, "ERASED readings and metering point removed")?;
+        writeln!(output, "ERASED metering point removed")?;
     }
     if let Some(predecessor) = job.predecessor {
         writeln!(output, "ORIGIN predecessor={predecessor}")?;
@@ -119,19 +130,14 @@ fn print_job(job: &Job) -> io::Result<()> {
             writeln!(output, " reason={reason:?}")?;
         }
         State::Pending => {}
-        State::MeterUnavailable => writeln!(output, "ERROR meter-unavailable")?,
-        State::Succeeded(records) => {
-            writeln!(output, "PROFILE records={}", records.len())?;
-            for record in records {
-                let status = record
-                    .meter_status
-                    .map_or_else(|| "none".into(), |n| n.to_string());
-                writeln!(
-                    output,
-                    "RECORD reference_utc={} measured_utc={} coefficient={} scale={} status={status}",
-                    record.reference_utc, record.measured_utc, record.coefficient, record.scale,
-                )?;
-            }
+        State::Accepted => writeln!(output, "DELIVERY the gateway sends the readings to its EMT")?,
+        State::Failed(refusal) => {
+            let reason = if refusal.is_meter_unavailable() {
+                "meter-unavailable"
+            } else {
+                "refused"
+            };
+            writeln!(output, "REFUSED reason={reason} refusal={refusal}")?
         }
     }
     output.flush()
@@ -168,8 +174,8 @@ fn list_or_dash(names: &[String]) -> String {
 
 fn report_run(job: &Job) -> Result<()> {
     print_job(job)?;
-    if matches!(job.state, State::MeterUnavailable) {
-        return Err("gateway could not read its commissioned meter".into());
+    if let State::Failed(refusal) = &job.state {
+        return Err(format!("the gateway refused the order ({refusal})").into());
     }
     Ok(())
 }
@@ -188,13 +194,13 @@ async fn reserve_timestamp(worker: &mut Worker) -> Result<i64> {
             tokio::time::sleep(until_next + Duration::from_millis(1)).await;
         }
     }
-    Err("UTC did not advance to the next wake-up timestamp; retry the pending job".into())
+    Err("UTC did not advance to the next wake-up timestamp; retry the pending order".into())
 }
 
 fn commissioned(
     job: &Job,
     route: &store::inventory::Route,
-) -> Result<gwa_core::CommissionedGateway> {
+) -> Result<smgw_wan::gwa::CommissionedGateway> {
     let policy = commission::Provisioning::load().map_err(
         |_| "gateway provisioning is unavailable; contact the commissioning administrator",
     )?;
@@ -228,14 +234,17 @@ async fn dispatch(
     let exchange = gateway.bind(route.callback, route.wakeup).await?;
     let timestamp = reserve_timestamp(&mut worker).await?;
     ready(exchange.local_addr()?)?;
-    let read = exchange.read(timestamp, job.window, |e| {
-        eprintln!("gwad: gateway handshake rejected: {e}")
-    });
-    let outcome = worker
-        .guard_exchange(read)
+    let order = job.kind.order(job.window)?;
+    let sent = exchange.exchange(
+        timestamp,
+        |e| eprintln!("gwad: gateway handshake rejected: {e}"),
+        async |tls| smgw_wan::transport::send_order(tls, &order).await,
+    );
+    let answer = worker
+        .guard_exchange(sent)
         .await?
-        .map_err(|error| format!("job {id} remains pending: {error}"))?;
-    worker.finish(outcome).await?;
+        .map_err(|error| format!("order {id} remains pending: {error}"))?;
+    worker.finish(answer).await?;
     worker.get().await
 }
 
@@ -251,7 +260,11 @@ fn permissions(role: &OsStr, scope: &[std::ffi::OsString]) -> Result<(bool, Opti
         Some("viewer") => false,
         _ => return Err("choose viewer or dispatcher".into()),
     };
-    let recipients = match scope {
+    Ok((writable, recipients(scope)?))
+}
+
+fn recipients(scope: &[std::ffi::OsString]) -> Result<Option<Vec<Vec<u8>>>> {
+    Ok(match scope {
         [all] if all == "--all" => None,
         [none] if none == "--none" => Some(Vec::new()),
         ids => Some(
@@ -259,8 +272,7 @@ fn permissions(role: &OsStr, scope: &[std::ffi::OsString]) -> Result<(bool, Opti
                 .map(|id| Ok(parse_recipient(argument(id)?)?.to_vec()))
                 .collect::<Result<Vec<_>>>()?,
         ),
-    };
-    Ok((writable, recipients))
+    })
 }
 
 async fn run() -> Result<()> {
@@ -276,6 +288,7 @@ async fn run() -> Result<()> {
                         | "workforce"
                         | "grant"
                         | "revoke"
+                        | "account"
                         | "ui"
                         | "init"
                         | "submit"
@@ -337,6 +350,54 @@ async fn run() -> Result<()> {
                 .rename_identity(argument(employee)?, argument(label)?)
                 .await?;
         }
+        [
+            cmd,
+            action,
+            name,
+            label,
+            role,
+            issuer_flag,
+            issuer,
+            client_flag,
+            client,
+            scope @ ..,
+        ] if cmd == "account"
+            && action == "create"
+            && issuer_flag == "--issuer"
+            && client_flag == "--client"
+            && !scope.is_empty()
+            && !scope.iter().any(|s| s == "--none") =>
+        {
+            let role = argument(role)
+                .ok()
+                .and_then(store::accounts::Role::parse)
+                .ok_or("choose viewer or submitter")?;
+            Store::open()
+                .await?
+                .create_account(
+                    argument(name)?,
+                    argument(label)?,
+                    role,
+                    (argument(issuer)?, argument(client)?),
+                    recipients(scope)?,
+                )
+                .await?;
+        }
+        [cmd, action] if cmd == "account" && action == "list" => {
+            let mut out = io::stdout().lock();
+            for a in Store::open().await?.accounts().await? {
+                let gateways = a.gateways.map_or("all".into(), |n| n.to_string());
+                let state = if a.revoked { "revoked" } else { "active" };
+                writeln!(
+                    out,
+                    "ACCOUNT name={} role={} gateways={gateways} state={state} issuer={} client={} label={:?}",
+                    a.name, a.role, a.issuer, a.client_id, a.label
+                )?;
+            }
+        }
+        [cmd, action, name] if cmd == "account" && action == "revoke" => {
+            Store::open().await?.revoke_account(argument(name)?).await?;
+        }
         [cmd, employee] if cmd == "revoke" => {
             Store::open()
                 .await?
@@ -346,7 +407,17 @@ async fn run() -> Result<()> {
         [cmd] if cmd == "init" => Store::open().await?.init().await?,
         [cmd, rest @ ..] if cmd == "inventory" => commission::command(rest).await?,
         [cmd, key, recipient, rest @ ..] if cmd == "submit" => {
+            let (kind, rest) = match rest {
+                [flag, rest @ ..] if flag == "--on-demand" => (Kind::OnDemand, rest),
+                rest => (Kind::Historic, rest),
+            };
             let window = match rest {
+                [] if kind == Kind::OnDemand => ProfileWindow::containing(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)?
+                        .as_secs()
+                        .try_into()?,
+                )?,
                 [] => ProfileWindow::default(),
                 [flag, value] if flag == "--window-start" => {
                     ProfileWindow::new(value.to_str().ok_or("expected UTC seconds")?.parse()?)?
@@ -356,9 +427,10 @@ async fn run() -> Result<()> {
             let job = Store::open()
                 .await?
                 .submit(
-                    key.to_str().ok_or("invalid read key")?,
+                    key.to_str().ok_or("invalid client reference")?,
                     parse_recipient(recipient.to_str().ok_or("invalid recipient")?)?,
                     None,
+                    kind,
                     window,
                 )
                 .await?;
@@ -450,10 +522,10 @@ async fn run() -> Result<()> {
             }
             for e in erased {
                 println!(
-                    "ERASED metering_point={:?} units={} readings={}",
+                    "ERASED metering_point={:?} units={} orders={}",
                     e.metering_point,
                     e.units.len(),
-                    e.readings
+                    e.orders
                 );
             }
         }
@@ -504,7 +576,7 @@ async fn run() -> Result<()> {
                 .ok_or("unknown event ID")?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&events::envelope(&source, &row))?
+                serde_json::to_string_pretty(&events::envelope(&source, &row)?)?
             );
         }
         [cmd, id] if cmd == "get" => {
@@ -516,7 +588,7 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
-/// `ui LISTEN_TCP [--desk DIR] [--ops-listen ADDR]`, flags in any order, each once.
+/// `ui LISTEN_TCP [--desk DIR] [--ops-listen ADDR] [--mcp]`, flags in any order, each once.
 fn ui_options(args: &[std::ffi::OsString]) -> Result<ui::Options> {
     let (addr, mut flags) = args.split_first().ok_or(HELP)?;
     if addr == "--help" || addr == "-h" {
@@ -526,24 +598,29 @@ fn ui_options(args: &[std::ffi::OsString]) -> Result<ui::Options> {
         address: loopback(addr)?,
         desk: None,
         ops: None,
+        mcp: false,
     };
-    while let [flag, value, rest @ ..] = flags {
-        match flag.to_str() {
-            Some("--desk") if options.desk.is_none() => options.desk = Some(value.into()),
-            Some("--ops-listen") if options.ops.is_none() => {
+    while let [flag, rest @ ..] = flags {
+        flags = match (flag.to_str(), rest) {
+            (Some("--mcp"), rest) if !options.mcp => {
+                options.mcp = true;
+                rest
+            }
+            (Some("--desk"), [value, rest @ ..]) if options.desk.is_none() => {
+                options.desk = Some(value.into());
+                rest
+            }
+            (Some("--ops-listen"), [value, rest @ ..]) if options.ops.is_none() => {
                 options.ops = Some(
                     value
                         .to_str()
                         .ok_or("socket address must be ASCII")?
                         .parse()?,
-                )
+                );
+                rest
             }
             _ => return Err(HELP.into()),
-        }
-        flags = rest;
-    }
-    if !flags.is_empty() {
-        return Err(HELP.into());
+        };
     }
     Ok(options)
 }

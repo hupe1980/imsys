@@ -1,4 +1,7 @@
 use super::*;
+use crate::store::Kind;
+use crate::store::tests::refuse_events;
+use smgw_wan::trigger::Refusal;
 
 pub(in crate::store) async fn test_worker(
     url: &str,
@@ -21,7 +24,6 @@ pub(in crate::store) async fn test_worker(
         number: 1,
         gateway: job.gateway_id,
         due: String::new(),
-        window: job.window,
     };
     async fn worker(url: &str, c: &Candidate) -> Result<Worker> {
         let mut db = Store::connect(url).await?;
@@ -52,7 +54,12 @@ pub(in crate::store) async fn test_worker(
         .await?;
     let dead = first.guard_exchange(std::future::pending()).await;
     assert!(dead.is_err());
-    assert!(first.finish(ReadOutcome::MeterUnavailable).await.is_err());
+    assert!(
+        first
+            .finish(Answer::Refused(Refusal::meter_unavailable()))
+            .await
+            .is_err()
+    );
     let mut next = worker(url, &candidate).await?;
     assert_eq!(next.claim(true, 112).await?, None);
     let receipt = desk.receipt(id, 1).await?.unwrap();
@@ -132,7 +139,8 @@ pub(in crate::store) async fn test_worker(
         desk.accept_dispatch(id, 4, &listeners).await?,
         Admission::Accepted(_)
     ));
-    cli.finish(ReadOutcome::MeterUnavailable).await?;
+    cli.finish(Answer::Refused(Refusal::meter_unavailable()))
+        .await?;
     let external = desk.receipt(id, 5).await?.unwrap();
     assert_eq!(
         (
@@ -148,6 +156,7 @@ pub(in crate::store) async fn test_worker(
             &format!("{employee}-atomic"),
             job.recipient,
             Some(job.revision),
+            Kind::Historic,
             job.window,
         )
         .await?;
@@ -162,45 +171,27 @@ pub(in crate::store) async fn test_worker(
     };
     let mut current = worker(url, &candidate).await?;
     assert_eq!(current.claim(true, 117).await?, Some(117));
-    let record = gwa_core::Record {
-        reference_utc: job.window.first(),
-        measured_utc: job.window.first(),
-        coefficient: 1,
-        scale: 0,
-        meter_status: None,
-    };
-    sqlx::query("INSERT INTO gwad.records VALUES($1,$2,$2,0,0,NULL)")
-        .bind(pending.id)
-        .bind(record.reference_utc)
-        .execute(&mut db.db)
-        .await?;
-    assert!(
-        current
-            .finish(ReadOutcome::Profile(vec![record]))
-            .await
-            .is_err()
-    );
+    refuse_events(&mut db.db, pending.id, true).await?;
+    assert!(current.finish(Answer::Accepted).await.is_err());
     assert!(matches!(
         db.get(pending.id).await?.state,
         crate::State::Pending
     ));
     assert_eq!(desk.receipt(pending.id, 1).await?.unwrap().state, "running");
-    sqlx::query("DELETE FROM gwad.records WHERE job_id=$1")
-        .bind(pending.id)
-        .execute(&mut db.db)
-        .await?;
+    refuse_events(&mut db.db, pending.id, false).await?;
     // Discard the authenticated result between network completion and the result transaction.
     current.store.db.close().await?;
     let mut recovered = worker(url, &candidate).await?;
     assert_eq!(recovered.claim(true, 118).await?, None);
     make_due(&mut db, pending.id).await?;
     assert_eq!(recovered.claim(true, 118).await?, Some(118));
-    recovered.finish(ReadOutcome::Profile(vec![record])).await?;
+    recovered.finish(Answer::Accepted).await?;
     let receipt = desk.receipt(pending.id, 1).await?.unwrap();
     assert_eq!((receipt.state.as_str(), receipt.attempts), ("completed", 2));
-    assert!(
-        matches!(db.get(pending.id).await?.state,crate::State::Succeeded(records) if records==[record])
-    );
+    assert!(matches!(
+        db.get(pending.id).await?.state,
+        crate::State::Accepted
+    ));
     recovered.store.db.close().await?;
     let other = db.get(other).await?;
     let ready = db
@@ -208,13 +199,14 @@ pub(in crate::store) async fn test_worker(
             &format!("{employee}-ready"),
             other.recipient,
             Some(other.revision),
+            Kind::Historic,
             job.window,
         )
         .await?;
     let busy = Store::connect(url).await?.try_worker(&job).await?;
     // Queue a whole page for the recipient currently held by a one-shot CLI session.
-    sqlx::query("WITH jobs AS (INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,first_utc)
-        SELECT gateway_id,revision,peer_pin,first_utc FROM gwad.jobs CROSS JOIN generate_series(1,32) WHERE id=$1
+    sqlx::query("WITH jobs AS (INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,kind,first_utc)
+        SELECT gateway_id,revision,peer_pin,kind,first_utc FROM gwad.jobs CROSS JOIN generate_series(1,32) WHERE id=$1
         RETURNING id)
         INSERT INTO gwad.dispatch_receipts(job_id,number,employee,employee_label,issuance_id)
         SELECT j.id,1,o.employee,o.employee,o.issuance_id FROM jobs j CROSS JOIN gwad.operators o WHERE o.employee=$2")

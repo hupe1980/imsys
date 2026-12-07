@@ -12,6 +12,7 @@ use std::{collections::HashMap, fs, io, path::Path};
 /// The desk's build is a few hundred KiB; this bounds a wrong `--desk` path.
 const LIMIT: u64 = 16 * 1024 * 1024;
 
+/// The built desk, read into memory once; a request never touches the file system.
 pub struct DeskFiles {
     files: HashMap<String, (&'static str, Vec<u8>)>,
 }
@@ -32,6 +33,7 @@ impl DeskFiles {
         Ok(Self { files })
     }
 
+    /// Answer `GET` or `HEAD` for `path` by exact lookup; `/` is `index.html`.
     pub fn answer(&self, method: &Method, path: &str) -> Response {
         let key = if path == "/" { "/index.html" } else { path };
         let Some((kind, bytes)) = self.files.get(key) else {

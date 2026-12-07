@@ -203,8 +203,8 @@ async function boot() {
 boot().catch(warn);
 setInterval(() => {
   if (
-    role === "gateway" &&
-    locationParts().page === "events" &&
+    ((role === "gateway" && locationParts().page === "events") ||
+      role === "emt") &&
     !document.hidden &&
     $("#view").getAttribute("aria-busy") === "false"
   )

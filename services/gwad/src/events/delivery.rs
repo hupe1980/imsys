@@ -33,8 +33,9 @@ impl Delivery {
 }
 
 pub(crate) fn client(subscriber: &Subscriber) -> Result<Client> {
-    // One TLS backend for the whole process: sqlx already links ring.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // One TLS backend for the whole process, the stack's aws-lc-rs (sqlx links it
+    // too); it negotiates hybrid ML-KEM, which rustls deprecated ring for lacking.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -105,7 +106,7 @@ async fn sweep(
         let Some(row) = store::next_pending(db.connection(), &subscriber.name).await? else {
             continue;
         };
-        let body = serde_json::to_vec(&envelope(&events.source, &row))?;
+        let body = serde_json::to_vec(&envelope(&events.source, &row)?)?;
         if post(&peer.client, subscriber, &row.fact.id, &body).await? {
             store::acknowledge(db.connection(), &subscriber.name, row.seq).await?;
             peer.backoff = Duration::ZERO;

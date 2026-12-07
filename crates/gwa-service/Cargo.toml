@@ -1,18 +1,42 @@
 [package]
 name = "gwa-service"
-description = "The HTTP shell gwad is built on: problem details, the request guard, security headers and the desk's files"
-publish = false
+description = "The HTTP shell of a GWA desk: RFC 9457 problem details, a loopback request guard, strict security headers, the built desk's files, MCP tools from OpenAPI and RFC 9068 platform tokens"
 edition.workspace = true
 version.workspace = true
+authors.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["smgw", "gwa", "axum", "problem-details", "mcp"]
+categories = ["web-programming::http-server"]
+include = ["/src", "/examples", "/README.md", "/LICENSE-*"]
+
+[features]
+# A desk's read operations as MCP tools, generated from its OpenAPI document.
+mcp = ["dep:rmcp", "dep:tower", "dep:url"]
+# OAuth resource server: RFC 9068 access tokens, RFC 9728 metadata, RFC 6750 challenges.
+oauth = ["dep:base64", "dep:openidconnect", "dep:reqwest", "dep:rustls", "dep:serde", "tokio/sync"]
 
 [dependencies]
 axum.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+base64 = { version = "0.22", optional = true }
+openidconnect = { version = "4.1", default-features = false, optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"], optional = true }
+serde = { workspace = true, optional = true }
+tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
+url = { version = "2", optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tempfile.workspace = true
+openssl.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+Fehlermeldung FNN.16004.1
+-->
+<cor:error xmlns:cor="urn:k461-dke-de:cor-3"
+           xmlns:cox="urn:k461-dke-de:extension-1"
+           xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <!--  TYPE_http_response -->
+    <cox:type>
+        <cox:version>2</cox:version>
+        <cox:vendor_id>FNN</cox:vendor_id>
+        <cox:event_id>16004</cox:event_id>
+        <cox:event_sub_id>1</cox:event_sub_id>
+    </cox:type>
+    <!--
+    Text aus -10
+    Die Bedarfsauslesung konnte nicht ausgelöst werden. Die XML-Struktur ist fehlerhaft. Fehlerbeschreibung: [1]
+    [1] = gerätespezifischer Fehlerbeschreibung
+    -->
+    <cox:message_extensions>
+        <cox:message_extension>Fehlerbeschreibung</cox:message_extension>
+    </cox:message_extensions>
+</cor:error>

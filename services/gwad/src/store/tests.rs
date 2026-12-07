@@ -1,7 +1,8 @@
+mod accounts;
 mod receipts;
 mod workforce;
 use super::*;
-use gwa_core::ReadOutcome;
+use smgw_wan::trigger::Refusal;
 use std::{path::Path, process::Command, time::SystemTime};
 
 #[test]
@@ -14,6 +15,23 @@ fn remote_database_requires_hostname_verification() -> Result<()> {
         options("postgres://127.0.0.1/gwad?sslmode=disable")?.get_ssl_mode(),
         PgSslMode::Disable
     ));
+    Ok(())
+}
+
+/// Make the outcome transaction of `job` fail at its event, after the state update.
+pub(crate) async fn refuse_events(db: &mut PgConnection, job: i64, on: bool) -> Result<()> {
+    let name = format!("refuse_order_{job}");
+    let sql = if on {
+        format!(
+            "CREATE FUNCTION gwad.{name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+             CREATE TRIGGER {name} BEFORE INSERT ON gwad.outbox FOR EACH ROW
+             WHEN (NEW.id LIKE 'order-{job}-%') EXECUTE FUNCTION gwad.{name}();"
+        )
+    } else {
+        format!("DROP TRIGGER {name} ON gwad.outbox; DROP FUNCTION gwad.{name}();")
+    };
+    // `job` is an integer, so the statement holds no outside text.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(db).await?;
     Ok(())
 }
 
@@ -59,6 +77,19 @@ async fn postgres_contract() -> Result<()> {
     let (ia, ib) = tokio::join!(a.init(), b.init());
     ia?;
     ib?;
+    // SR-001: the administrator never holds a reading (TR-03109-1 v2.0 §2.2.3).
+    let held: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name || '.' || column_name FROM information_schema.columns
+         WHERE table_schema = 'gwad'
+           AND (column_name ~* '(value|coefficient|scale|obis|reading|record)'
+                OR table_name ~* '(record|reading|value)')",
+    )
+    .fetch_all(&mut a.db)
+    .await?;
+    assert!(
+        held.is_empty(),
+        "gwad's schema can hold a reading: {held:?}"
+    );
     let nonce: u64 = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_nanos()
@@ -78,32 +109,58 @@ async fn postgres_contract() -> Result<()> {
     commission(&mut a, recipient, pin, &key).await?;
     let window = ProfileWindow::new(-900)?;
     let (one, two) = tokio::join!(
-        a.submit(&key, recipient, Some(1), window),
-        b.submit(&key, recipient, Some(1), window)
+        a.submit(&key, recipient, Some(1), Kind::Historic, window),
+        b.submit(&key, recipient, Some(1), Kind::Historic, window)
     );
     let job = one?;
     assert_eq!(job, two?);
     let reused = a
-        .submit(&key, recipient, Some(1), ProfileWindow::default())
+        .submit(
+            &key,
+            recipient,
+            Some(1),
+            Kind::Historic,
+            ProfileWindow::default(),
+        )
         .await;
     assert!(reused.is_err_and(|e| e.is::<super::Reused>()));
-    assert!(a.submit(&key, recipient, Some(2), window).await.is_err());
+    assert!(
+        a.submit(&key, recipient, Some(2), Kind::Historic, window)
+            .await
+            .is_err()
+    );
     // REF-1: printable ASCII with inner spaces, nothing at either end or beyond ASCII.
     for invalid in [" leading", "trailing ", "tab\there", "zähler", ""] {
-        assert!(a.submit(invalid, recipient, Some(1), window).await.is_err());
+        assert!(
+            a.submit(invalid, recipient, Some(1), Kind::Historic, window)
+                .await
+                .is_err()
+        );
     }
     let spaced = a
-        .submit(&format!("{key} order #7"), recipient, Some(1), window)
+        .submit(
+            &format!("{key} order #7"),
+            recipient,
+            Some(1),
+            Kind::Historic,
+            window,
+        )
         .await?;
     assert_eq!(
         spaced,
-        a.submit(&format!("{key} order #7"), recipient, Some(1), window)
-            .await?
+        a.submit(
+            &format!("{key} order #7"),
+            recipient,
+            Some(1),
+            Kind::Historic,
+            window
+        )
+        .await?
     );
     let race_key = format!("{key}-conflict");
     let (left, right) = tokio::join!(
-        a.submit(&race_key, recipient, Some(1), window),
-        b.submit(&race_key, recipient, Some(2), window)
+        a.submit(&race_key, recipient, Some(1), Kind::Historic, window),
+        b.submit(&race_key, recipient, Some(2), Kind::Historic, window)
     );
     let (winner, conflict) = match (left, right) {
         (Ok(job), Err(error)) | (Err(error), Ok(job)) => (job, error),
@@ -118,8 +175,8 @@ async fn postgres_contract() -> Result<()> {
     let mut holder = Store::connect(&url).await?;
     let mut first = holder.db.begin().await?;
     sqlx::query(
-        "INSERT INTO gwad.jobs(request_key,gateway_id,revision,peer_pin,first_utc)
-         SELECT $1,g.id,r.revision,r.peer_pin,$3 FROM gwad.gateways g
+        "INSERT INTO gwad.jobs(request_key,gateway_id,revision,peer_pin,kind,first_utc)
+         SELECT $1,g.id,r.revision,r.peer_pin,'historic',$3 FROM gwad.gateways g
          JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
          WHERE g.recipient=$2",
     )
@@ -130,7 +187,7 @@ async fn postgres_contract() -> Result<()> {
     .await?;
     let repeat = Store::connect(&url)
         .await?
-        .submit(&held_key, recipient, None, window)
+        .submit(&held_key, recipient, None, Kind::Historic, window)
         .await
         .expect_err("the repeat must not pass the uncommitted first request");
     let code = repeat
@@ -142,13 +199,19 @@ async fn postgres_contract() -> Result<()> {
     first.rollback().await?;
 
     let sibling = a
-        .submit(&format!("{key}-b"), recipient, Some(1), window)
+        .submit(
+            &format!("{key}-b"),
+            recipient,
+            Some(1),
+            Kind::Historic,
+            window,
+        )
         .await?;
     let mut other = recipient;
     other[4] = 1;
     commission(&mut b, other, pin, &format!("{key}-other")).await?;
     let separate = b
-        .submit(&format!("{key}-c"), other, Some(1), window)
+        .submit(&format!("{key}-c"), other, Some(1), Kind::Historic, window)
         .await?;
     let token = a.grant(&key, true, None).await?;
     let employee = Store::authenticate(&mut a.db, &token).await?.unwrap();
@@ -162,7 +225,7 @@ async fn postgres_contract() -> Result<()> {
     assert!(stale_store.get(job.id).await.is_err());
     assert!(
         stale_store
-            .submit(&key, recipient, Some(1), window)
+            .submit(&key, recipient, Some(1), Kind::Historic, window)
             .await
             .is_err()
     );
@@ -180,8 +243,13 @@ async fn postgres_contract() -> Result<()> {
     );
     let mut independent = b.try_worker(&separate).await?;
     assert_eq!(independent.reserve(100).await?, Some(100));
-    independent.finish(ReadOutcome::MeterUnavailable).await?;
-    assert_eq!(independent.get().await?.state, State::MeterUnavailable);
+    independent
+        .finish(Answer::Refused(Refusal::meter_unavailable()))
+        .await?;
+    assert_eq!(
+        independent.get().await?.state,
+        State::Failed(Refusal::meter_unavailable())
+    );
 
     // Terminate the backend while the worker is still alive. Its session
     // cannot reconnect implicitly and commit a late response.
@@ -193,64 +261,30 @@ async fn postgres_contract() -> Result<()> {
         .fetch_one(&mut independent.store.db)
         .await?;
     assert!(terminated);
-    assert!(first.finish(ReadOutcome::MeterUnavailable).await.is_err());
+    assert!(
+        first
+            .finish(Answer::Refused(Refusal::meter_unavailable()))
+            .await
+            .is_err()
+    );
     let mut resumed = Store::connect(&url).await?.try_worker(&job).await?;
     assert_eq!(resumed.get().await?.state, State::Pending);
     assert!(resumed.reserve(99).await.is_err());
     assert_eq!(resumed.reserve(100).await?, None);
     assert_eq!(resumed.reserve(101).await?, Some(101));
     resumed.attempt = Some(100);
-    assert!(resumed.finish(ReadOutcome::Profile(vec![])).await.is_err());
+    assert!(resumed.finish(Answer::Accepted).await.is_err());
     resumed.attempt = Some(101);
-    let low = Record {
-        reference_utc: -900,
-        measured_utc: -899,
-        coefficient: i128::MIN,
-        scale: i8::MIN,
-        meter_status: Some(u32::MAX),
-    };
-    let high = Record {
-        reference_utc: 900,
-        measured_utc: 901,
-        coefficient: i128::MAX,
-        scale: i8::MAX,
-        meter_status: None,
-    };
+    resumed.finish(Answer::Accepted).await?;
     assert!(
         resumed
-            .finish(ReadOutcome::Profile(vec![Record {
-                reference_utc: 1800,
-                ..high
-            }]))
+            .finish(Answer::Refused(Refusal::meter_unavailable()))
             .await
             .is_err()
     );
-
-    // Force a constraint failure on the second insert. The first insert and the
-    // state update must both roll back before the same attempt can retry.
-    sqlx::query("INSERT INTO gwad.records VALUES ($1,900,901,0,0,NULL)")
-        .bind(job.id)
-        .execute(&mut resumed.store.db)
-        .await?;
-    assert!(
-        resumed
-            .finish(ReadOutcome::Profile(vec![low, high]))
-            .await
-            .is_err()
-    );
-    assert_eq!(resumed.get().await?.state, State::Pending);
-    let cleared = sqlx::query("DELETE FROM gwad.records WHERE job_id=$1")
-        .bind(job.id)
-        .execute(&mut resumed.store.db)
-        .await?;
-    assert_eq!(cleared.rows_affected(), 1);
-    resumed
-        .finish(ReadOutcome::Profile(vec![low, high]))
-        .await?;
-    assert!(resumed.finish(ReadOutcome::MeterUnavailable).await.is_err());
     assert_eq!(
         Store::connect(&url).await?.get(job.id).await?.state,
-        State::Succeeded(vec![low, high])
+        State::Accepted
     );
     assert!(
         Store::connect(&url)
@@ -276,6 +310,9 @@ async fn postgres_contract() -> Result<()> {
     independent.store.db.close().await?;
     dispatch::test_worker(&url, &key, sibling.id, separate.id).await?;
     workforce::check(&url, &key, &sibling, &separate).await?;
+    accounts::check(&url, &key, recipient)
+        .await
+        .map_err(|e| format!("account contract: {e}"))?;
     rollover_contract(&url, &key, other, window).await
 }
 
@@ -293,7 +330,9 @@ async fn rollover_contract(
     let mut a = Store::connect(url).await?;
     let mut b = Store::connect(url).await?;
     commission(&mut a, recipient, old_pin, &format!("{key}-first")).await?;
-    let original = a.submit(&key, recipient, Some(1), window).await?;
+    let original = a
+        .submit(&key, recipient, Some(1), Kind::Historic, window)
+        .await?;
     assert!(a.supersede(original.id, 1, reason).await.is_err());
     commission(&mut a, recipient, new_pin, &format!("{key}-second")).await?;
     for invalid in ["", "  ", "one\ntwo", "action\x1b", &"é".repeat(129)] {
@@ -321,7 +360,9 @@ async fn rollover_contract(
         (next.predecessor, next.recipient, next.window, next.pin),
         (Some(original.id), recipient, window, new_pin)
     );
-    let retired = a.submit(&key, recipient, Some(1), window).await?;
+    let retired = a
+        .submit(&key, recipient, Some(1), Kind::Historic, window)
+        .await?;
     assert_eq!(retired.id, original.id);
     assert_eq!(
         retired.state,
@@ -338,7 +379,9 @@ async fn rollover_contract(
     assert!(b.supersede(next.id, 3, reason).await.is_err());
     worker.store.db.close().await?;
     let second_key = format!("{key}-race");
-    let another = a.submit(&second_key, recipient, Some(2), window).await?;
+    let another = a
+        .submit(&second_key, recipient, Some(2), Kind::Historic, window)
+        .await?;
     commission(&mut a, recipient, [3; 32], &format!("{key}-third")).await?;
     let third = b.supersede(next.id, 3, reason).await?;
     assert_eq!(third.predecessor, Some(next.id));

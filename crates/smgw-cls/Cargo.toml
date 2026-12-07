@@ -5,7 +5,7 @@ authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Sans-I/O CLS session lifecycle and authenticated smart meter gateway simulator"
+description = "Controllable Local System (CLS) through a smart meter gateway: sans-I/O sessions, IEC 61850 and EEBUS controls, CLS.EEDI, Module 3 tariffs and a loopback simulator"
 repository.workspace = true
 homepage.workspace = true
 keywords = ["smgw", "cls", "bsi", "iec61850", "eebus"]
@@ -23,15 +23,17 @@ runtime = ["std", "dep:smgw-sec", "dep:openssl", "dep:tokio", "dep:tokio-openssl
 fnn-bridge = ["std", "iec61850-kit/server", "dep:eebus"]
 simulator = ["runtime", "iec61850-kit/server"]
 fsch-tariff = ["std", "iec61850-kit/client"]
+zaehlzeit = ["std", "dep:metering"]
 
 [dependencies]
-cls-eedi = { version = "0.3", features = ["mqtt", "ring"], optional = true }
+cls-eedi = { version = "0.3", features = ["mqtt", "aws-lc-rs"], optional = true }
 eebus = { version = "0.16", default-features = false, optional = true }
 openssl = { workspace = true, optional = true }
 smgw-sec = { workspace = true, features = ["async-tls"], optional = true }
 tokio = { workspace = true, optional = true }
 tokio-openssl = { version = "0.6", optional = true }
-iec61850-kit = { version = "0.8", default-features = false, optional = true }
+iec61850-kit = { version = "0.9", default-features = false, optional = true }
+metering = { version = "0.34", optional = true }
 
 [[example]]
 name = "mms_read"

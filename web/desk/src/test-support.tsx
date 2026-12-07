@@ -39,7 +39,7 @@ export const dispatcher = {
   csrf: null,
 };
 
-export function desk(hash = "#queue") {
+export function desk(hash = "#orders") {
   window.location.hash = hash;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(

@@ -1,28 +1,39 @@
 //! Outbox, delivery acknowledgements, inbox and erasure (033).
 use super::{
-    CONFIRMED, CONSUMER, Cause, ERASED, Fact, READ_COMPLETED, READ_FAILED, READ_SUPERSEDED, Stored,
-    decimal, instant, lookup, recipient_hex,
+    Actor, CONFIRMED, CONSUMER, Cause, DELIVERY_ACCEPTED, DELIVERY_FAILED, DELIVERY_SUPERSEDED,
+    ERASED, Fact, Stored, instant, lookup, recipient_hex,
 };
-use crate::Result;
-use gwa_core::Record;
+use crate::{Result, store::Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use smgw_wan::{transport::Answer, trigger::Refusal};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
 macro_rules! columns {
     () => {
         "o.seq,o.id,o.type,o.partitionkey,o.subject,o.correlationid,o.causationid,
-    o.traceparent,o.classification,o.data::text AS data,
+    o.traceparent,o.classification,o.authtype,o.authid,o.data::text AS data,
     to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS time"
     };
 }
 
 /// Write an event. A fact that already has its event keeps the first one.
+///
+/// The fact must build into an envelope now, so the transaction that reports
+/// it fails instead of the delivery later.
 pub(crate) async fn insert(db: &mut PgConnection, fact: &Fact) -> Result<bool> {
+    super::envelope(
+        "urn:imsys:outbox",
+        &Stored {
+            seq: 0,
+            time: "1970-01-01T00:00:00Z".into(),
+            fact: fact.clone(),
+        },
+    )?;
     let cause = fact.cause.as_ref();
     let inserted = sqlx::query(
-        "INSERT INTO gwad.outbox(id,type,partitionkey,subject,correlationid,causationid,traceparent,classification,data)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::jsonb) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO gwad.outbox(id,type,partitionkey,subject,correlationid,causationid,traceparent,classification,authtype,authid,data)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text::jsonb) ON CONFLICT (id) DO NOTHING",
     )
     .bind(&fact.id)
     .bind(fact.kind.name)
@@ -32,6 +43,8 @@ pub(crate) async fn insert(db: &mut PgConnection, fact: &Fact) -> Result<bool> {
     .bind(cause.map(|c| &c.id))
     .bind(cause.and_then(|c| c.traceparent.as_ref()))
     .bind(fact.classification.as_str())
+    .bind(fact.actor.authtype.as_str())
+    .bind(&fact.actor.authid)
     .bind(fact.data.to_string())
     .execute(db)
     .await?
@@ -66,39 +79,54 @@ fn stored(row: &PgRow) -> Result<Stored> {
                 .try_get::<&str, _>("classification")?
                 .parse()
                 .map_err(|_| "outbox holds an unknown classification")?,
+            actor: Actor::from_row(row.try_get("authtype")?, row.try_get("authid")?)?,
             data: serde_json::from_str(row.try_get("data")?)?,
         },
     })
 }
 
-/// What happened to a read.
+/// What happened to an order.
 pub(crate) enum Outcome<'a> {
-    Completed(&'a [Record]),
-    Failed,
+    Accepted,
+    Failed(&'a Refusal),
     Superseded { successor: i64, reason: &'a str },
 }
 
-/// The identity a read event carries.
-pub(crate) struct ReadIdentity {
-    pub job: i64,
+impl<'a> From<&'a Answer> for Outcome<'a> {
+    fn from(answer: &'a Answer) -> Self {
+        match answer {
+            Answer::Accepted => Outcome::Accepted,
+            Answer::Refused(refusal) => Outcome::Failed(refusal),
+        }
+    }
+}
+
+/// The identity a delivery event carries.
+pub(crate) struct OrderIdentity {
+    pub order: i64,
     pub gateway: String,
+    pub kind: Kind,
     pub client_reference: Option<String>,
     pub metering_point: Option<String>,
     pub first: i64,
+    pub actor: Actor,
 }
 
-/// Build a read event. Pure, so the published examples come from the same code.
-pub(crate) fn read_fact(read: ReadIdentity, outcome: Outcome<'_>) -> Result<Fact> {
-    let ReadIdentity {
-        job,
+/// Build a delivery event. Pure, so the published examples come from the same code.
+pub(crate) fn order_fact(identity: OrderIdentity, outcome: Outcome<'_>) -> Result<Fact> {
+    let OrderIdentity {
+        order,
         gateway,
+        kind,
         client_reference,
         metering_point,
         first,
-    } = read;
+        actor,
+    } = identity;
     let mut data = json!({
-        "job": job,
+        "order": order,
         "gateway": gateway,
+        "kind": kind.as_str(),
         "window": {"start": instant(first)?, "end": instant(first + 2700)?, "period_seconds": 900},
     });
     if let Some(reference) = &client_reference {
@@ -108,63 +136,66 @@ pub(crate) fn read_fact(read: ReadIdentity, outcome: Outcome<'_>) -> Result<Fact
         data["metering_point"] = json!(point);
     }
     let (kind, suffix) = match outcome {
-        Outcome::Completed(records) => {
-            let readings = records
-                .iter()
-                .map(|r| {
-                    let mut reading = json!({
-                        "reference": instant(r.reference_utc)?,
-                        "measured": instant(r.measured_utc)?,
-                        "value": decimal(r.coefficient, r.scale),
-                        "unit": "Wh",
-                    });
-                    if let Some(status) = r.meter_status {
-                        reading["status"] = json!(status);
-                    }
-                    Ok(reading)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            data["readings"] = json!(readings);
-            (READ_COMPLETED, "completed")
-        }
-        Outcome::Failed => {
-            data["reason"] = json!("meter-unavailable");
-            (READ_FAILED, "failed")
+        Outcome::Accepted => (DELIVERY_ACCEPTED, "accepted"),
+        Outcome::Failed(refusal) => {
+            let reason = if refusal.is_meter_unavailable() {
+                "meter-unavailable"
+            } else {
+                "refused"
+            };
+            data["reason"] = json!(reason);
+            data["refusal"] = json!(refusal.to_string());
+            (DELIVERY_FAILED, "failed")
         }
         Outcome::Superseded { successor, reason } => {
             data["successor"] = json!(successor);
             data["reason"] = json!(reason);
-            (READ_SUPERSEDED, "superseded")
+            (DELIVERY_SUPERSEDED, "superseded")
         }
     };
     let partitionkey = metering_point.unwrap_or_else(|| format!("gateway:{gateway}"));
-    let mut fact = Fact::new(kind, format!("read-{job}-{suffix}"), partitionkey, data);
+    let mut fact = Fact::new(
+        kind,
+        format!("order-{order}-{suffix}"),
+        partitionkey,
+        actor,
+        data,
+    );
     fact.subject = client_reference;
     Ok(fact)
 }
 
-/// Record a read's outcome in the transaction that commits it (SR-007).
-pub(crate) async fn read_outcome(
+/// Record an order's outcome in the transaction that commits it (SR-007).
+///
+/// `employee` is who caused it; without one, the employee whose dispatch made
+/// the last wake-up attempt (CE-10).
+pub(crate) async fn order_outcome<'a>(
     db: &mut PgConnection,
-    job: i64,
-    outcome: Outcome<'_>,
+    order: i64,
+    outcome: impl Into<Outcome<'a>>,
+    employee: Option<&str>,
 ) -> Result<()> {
     let row = sqlx::query(
-        "SELECT g.recipient,j.client_reference,j.metering_point,j.first_utc
+        "SELECT g.recipient,j.kind,j.client_reference,j.metering_point,j.first_utc,
+           COALESCE($2,(SELECT a.employee FROM gwad.dispatch_attempts a WHERE a.job_id=j.id
+                         ORDER BY a.reserved_at DESC LIMIT 1),'local-cli') AS employee
          FROM gwad.jobs j JOIN gwad.gateways g ON g.id=j.gateway_id WHERE j.id=$1",
     )
-    .bind(job)
+    .bind(order)
+    .bind(employee)
     .fetch_one(&mut *db)
     .await?;
-    let fact = read_fact(
-        ReadIdentity {
-            job,
+    let fact = order_fact(
+        OrderIdentity {
+            order,
             gateway: recipient_hex(row.try_get::<&[u8], _>("recipient")?),
+            kind: Kind::parse(row.try_get("kind")?).ok_or("invalid persisted order kind")?,
             client_reference: row.try_get("client_reference")?,
             metering_point: row.try_get("metering_point")?,
             first: row.try_get("first_utc")?,
+            actor: Actor::user(row.try_get::<String, _>("employee")?),
         },
-        outcome,
+        outcome.into(),
     )?;
     insert(db, &fact).await?;
     Ok(())
@@ -279,6 +310,7 @@ pub(crate) struct Request<'a> {
     pub basis: &'a str,
     pub client_reference: Option<&'a str>,
     pub cause: Option<Cause>,
+    pub actor: Actor,
 }
 
 /// One erased installation.
@@ -286,7 +318,8 @@ pub(crate) struct Request<'a> {
 pub(crate) struct Erased {
     pub metering_point: String,
     pub units: Vec<String>,
-    pub readings: u64,
+    /// Orders whose metering-point snapshot was cleared.
+    pub orders: u64,
 }
 
 /// The `erasure@1` event for one erased installation.
@@ -318,6 +351,7 @@ pub(crate) fn erased_fact(
         ERASED,
         format!("metering-point-erased-{number}"),
         point.into(),
+        request.actor.clone(),
         data,
     );
     fact.cause = request.cause.clone();
@@ -329,6 +363,7 @@ pub(crate) fn confirmation_fact(
     inbox: i64,
     subject: &Value,
     cause: &Cause,
+    sender: &str,
     outcome: &str,
     at: &str,
 ) -> Fact {
@@ -337,6 +372,7 @@ pub(crate) fn confirmation_fact(
         CONFIRMED,
         format!("erasure-confirmed-{inbox}"),
         partitionkey,
+        Actor::service(sender),
         json!({
             "profile": "erasure@1",
             "subject": subject,
@@ -350,8 +386,8 @@ pub(crate) fn confirmation_fact(
     fact
 }
 
-/// Erase every installation a reference names, with its readings, snapshots and
-/// read events, and emit `erasure@1` for each, in the caller's transaction (SR-006).
+/// Erase every installation a reference names, with its order snapshots and
+/// delivery events, and emit `erasure@1` for each, in the caller's transaction (SR-006).
 pub(crate) async fn erase(
     db: &mut PgConnection,
     references: &[Reference],
@@ -373,7 +409,7 @@ pub(crate) async fn erase(
     // A device reference names a gateway by its recipient: 18 hex digits, any case.
     let devices: Vec<Vec<u8>> = pick("device")
         .iter()
-        .filter_map(|id| gwa_core::parse_recipient(id).ok().map(Vec::from))
+        .filter_map(|id| smgw_wan::parse_recipient(id).ok().map(Vec::from))
         .collect();
     let installations = sqlx::query(
         "SELECT i.gateway_id,i.metering_point,i.units,encode(g.recipient,'hex') AS recipient
@@ -393,25 +429,19 @@ pub(crate) async fn erase(
         let point: String = installation.try_get("metering_point")?;
         let units: Vec<String> = installation.try_get("units")?;
         let recipient: String = installation.try_get("recipient")?;
-        let readings = sqlx::query(
-            "DELETE FROM gwad.records r USING gwad.jobs j WHERE r.job_id=j.id AND j.metering_point=$1",
+        sqlx::query(
+            "DELETE FROM gwad.outbox WHERE type LIKE 'de.imsys.gateway.delivery.%' AND data->>'metering_point'=$1",
+        )
+        .bind(&point)
+        .execute(&mut *db)
+        .await?;
+        let orders = sqlx::query(
+            "UPDATE gwad.jobs SET metering_point=NULL,erased_at=clock_timestamp() WHERE metering_point=$1",
         )
         .bind(&point)
         .execute(&mut *db)
         .await?
         .rows_affected();
-        sqlx::query(
-            "DELETE FROM gwad.outbox WHERE type LIKE 'de.imsys.gateway.read.%' AND data->>'metering_point'=$1",
-        )
-        .bind(&point)
-        .execute(&mut *db)
-        .await?;
-        sqlx::query(
-            "UPDATE gwad.jobs SET metering_point=NULL,erased_at=clock_timestamp() WHERE metering_point=$1",
-        )
-        .bind(&point)
-        .execute(&mut *db)
-        .await?;
         sqlx::query("DELETE FROM gwad.installations WHERE gateway_id=$1")
             .bind(gateway)
             .execute(&mut *db)
@@ -430,28 +460,54 @@ pub(crate) async fn erase(
         erased.push(Erased {
             metering_point: point,
             units,
-            readings,
+            orders,
         });
     }
     Ok(erased)
 }
 
 /// Claim an inbound event. `false` means it was processed before (SR-002).
+/// What claiming an inbound event's (`source`, `id`) found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// First delivery: its inbox sequence number.
+    New(i64),
+    /// This sender delivered it before; acknowledge without effect.
+    Duplicate,
+    /// Another sender holds the pair: refuse it (CE-1, `409`).
+    Conflict,
+}
+
+/// Claim `(source, id)` for `sender` in the caller's transaction.
 pub(crate) async fn claim(
     db: &mut PgConnection,
     source: &str,
     id: &str,
     sender: &str,
-) -> Result<Option<i64>> {
-    Ok(sqlx::query_scalar(
-        "INSERT INTO gwad.inbox(source,id,sender,outcome) VALUES ($1,$2,$3,'none-held')
-         ON CONFLICT (source,id) DO NOTHING RETURNING seq",
+) -> Result<Claim> {
+    let claimed: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO gwad.inbox(sender,source,id,outcome) VALUES ($1,$2,$3,'none-held')
+         ON CONFLICT DO NOTHING RETURNING seq",
     )
+    .bind(sender)
     .bind(source)
     .bind(id)
-    .bind(sender)
-    .fetch_optional(db)
-    .await?)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some(seq) = claimed {
+        return Ok(Claim::New(seq));
+    }
+    let holder: String =
+        sqlx::query_scalar("SELECT sender FROM gwad.inbox WHERE source=$1 AND id=$2")
+            .bind(source)
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
+    Ok(if holder == sender {
+        Claim::Duplicate
+    } else {
+        Claim::Conflict
+    })
 }
 
 /// Answer an inbound erasure and record its outcome.
@@ -460,6 +516,7 @@ pub(crate) async fn confirm(
     inbox: i64,
     subject: &Value,
     cause: &Cause,
+    sender: &str,
     outcome: &str,
 ) -> Result<()> {
     sqlx::query("UPDATE gwad.inbox SET outcome=$2 WHERE seq=$1")
@@ -472,6 +529,10 @@ pub(crate) async fn confirm(
     )
     .fetch_one(&mut *db)
     .await?;
-    insert(db, &confirmation_fact(inbox, subject, cause, outcome, &at)).await?;
+    insert(
+        db,
+        &confirmation_fact(inbox, subject, cause, sender, outcome, &at),
+    )
+    .await?;
     Ok(())
 }

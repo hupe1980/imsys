@@ -10,6 +10,13 @@ import time
 @contextmanager
 def disposable_database(label="imsys.test"):
     """Yield the URL of a fresh loopback PostgreSQL; LABEL lets `just demo-down` find a demo's."""
+    with disposable_server(label) as (_, url):
+        yield url
+
+
+@contextmanager
+def disposable_server(label="imsys.test"):
+    """Yield the container and the URL of its `gwad` database."""
     password = secrets.token_hex(24)
     env = {**os.environ, "POSTGRES_PASSWORD": password}
     container = subprocess.check_output([
@@ -28,6 +35,6 @@ def disposable_database(label="imsys.test"):
         else:
             raise RuntimeError("disposable PostgreSQL did not become ready")
         url = f"postgres://postgres:{password}@127.0.0.1:{port}/gwad?sslmode=disable"
-        yield url
+        yield container, url
     finally:
         subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, check=True)

@@ -9,11 +9,11 @@ pub struct LoginAttempt {
     pub destination: String,
 }
 
-fn valid_label(value: &str) -> bool {
+pub(super) fn valid_label(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
 }
 
-fn valid_binding(issuer: &str, subject: &str) -> bool {
+pub(super) fn valid_binding(issuer: &str, subject: &str) -> bool {
     url::Url::parse(issuer).is_ok_and(|u| {
         u.scheme() == "https"
             && u.host_str().is_some()
@@ -57,12 +57,16 @@ pub(super) async fn replace_grant(
     }
     let principal = sqlx::query("INSERT INTO gwad.principals AS p(employee,label,issuer,subject) VALUES($1,$2,$3,$4)
         ON CONFLICT(employee) DO UPDATE SET label=excluded.label,issuer=excluded.issuer,subject=excluded.subject
-        WHERE p.issuer IS NULL OR (p.issuer,p.subject)=(excluded.issuer,excluded.subject)")
+        WHERE p.kind='employee' AND (p.issuer IS NULL OR (p.issuer,p.subject)=(excluded.issuer,excluded.subject))")
         .bind(employee).bind(label).bind(binding.map(|b|b.0)).bind(binding.map(|b|b.1))
         .execute(&mut **tx).await;
     match principal {
         Ok(done) if done.rows_affected() == 1 => {}
-        Ok(_) => return Err("employee already bound to a different workforce identity".into()),
+        Ok(_) => {
+            return Err(
+                "this ID belongs to a platform account or another workforce identity".into(),
+            );
+        }
         Err(e)
             if e.as_database_error()
                 .is_some_and(|e| e.is_unique_violation()) =>
@@ -238,7 +242,7 @@ impl Store {
                 Ok(true) => 1,
                 Ok(false) => 60,
                 Err(_) => {
-                    eprintln!("gwad: workforce session cleanup unavailable");
+                    eprintln!("gwad: expired credential cleanup unavailable");
                     60
                 }
             };

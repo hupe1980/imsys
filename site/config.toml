@@ -1,6 +1,6 @@
 base_url = "https://hupe1980.github.io/imsys"
 title = "imsys"
-description = "Smart meter gateway administration and meter simulation in Rust"
+description = "Smart meter gateway administration in Rust for German metering point operators"
 default_language = "en"
 generate_sitemap = true
 generate_robots_txt = true

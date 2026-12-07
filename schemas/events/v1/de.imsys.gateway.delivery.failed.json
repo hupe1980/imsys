@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.failed.json",
+  "title": "de.imsys.gateway.delivery.failed",
+  "description": "The gateway refused a delivery order; nothing was delivered. It carries no reading: the gateway delivers values to its EMT, never to the administrator (TR-03109-1 v2.0 §2.2.3). Personal data: confidential, GDPR, standard.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "order",
+    "gateway",
+    "kind",
+    "window",
+    "reason",
+    "refusal"
+  ],
+  "properties": {
+    "order": {
+      "description": "The desk's order ID.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "gateway": {
+      "description": "The gateway's wake-up recipient, 18 lowercase hex digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{18}$"
+    },
+    "kind": {
+      "description": "`historic`: the gateway exports the window from its profile history. `on_demand`: it delivers the current reading; the window's day is the meter reading date.",
+      "enum": [
+        "historic",
+        "on_demand"
+      ]
+    },
+    "window": {
+      "description": "The three quarter-hour slots the order names.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end",
+        "period_seconds"
+      ],
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "description": "First slot, inclusive."
+        },
+        "end": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "description": "End of the last slot, exclusive."
+        },
+        "period_seconds": {
+          "const": 900
+        }
+      }
+    },
+    "client_reference": {
+      "description": "The submitter's reference for the order, byte for byte; mirrored in the event's subject (REF-2). A successor inherits its predecessor's.",
+      "type": "string",
+      "pattern": "^[\\x21-\\x7e]{1,128}$"
+    },
+    "metering_point": {
+      "description": "The metering point bound to the gateway when the order was submitted (Messlokation or Marktlokation ID). Absent when none was bound.",
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 160
+    },
+    "reason": {
+      "description": "`meter-unavailable`: the gateway could not read the meter behind the profile. `refused`: any other refusal; `refusal` names it.",
+      "enum": [
+        "meter-unavailable",
+        "refused"
+      ]
+    },
+    "refusal": {
+      "description": "The gateway's cor:error as VENDOR.EVENT.SUB, for example FNN.16004.1.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9]{1,8}\\.[0-9]{1,10}\\.[0-9]{1,10}$"
+    }
+  }
+}

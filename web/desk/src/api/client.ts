@@ -38,8 +38,8 @@ export function forget() {
 }
 
 /** The reference a draft submission keeps across a lost response (REF-3). */
-export function draftReference(recipient: string, revision: number, start: number) {
-  const key = `${DRAFT}${recipient}:${revision}:${start}`;
+export function draftReference(recipient: string, revision: number, start: number, kind: string) {
+  const key = `${DRAFT}${recipient}:${revision}:${kind}:${start}`;
   const reference = sessionStorage.getItem(key) ?? crypto.randomUUID();
   sessionStorage.setItem(key, reference);
   return { reference, done: () => sessionStorage.removeItem(key) };

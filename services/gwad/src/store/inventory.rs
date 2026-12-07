@@ -1,8 +1,8 @@
 //! Commissioned revisions, immutable import receipts and assigned inventory views.
 use super::{Result, Store};
-use gwa_core::parse_recipient;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use smgw_wan::parse_recipient;
 use sqlx::{Connection, PgConnection, Postgres, QueryBuilder, Row, postgres::PgRow};
 use std::{collections::BTreeMap, net::SocketAddr};
 
@@ -523,7 +523,7 @@ mod tests {
             .fetch_one(&mut a.db)
             .await?;
         sqlx::query(
-            "INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,first_utc) VALUES ($1,1,$2,0)",
+            "INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,kind,first_utc) VALUES ($1,1,$2,'historic',0)",
         )
         .bind(gw_id)
         .bind([0xabu8; 32].as_slice())

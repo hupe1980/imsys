@@ -1,5 +1,5 @@
-//! The CloudEvents types the imsys gateway administration desk sends, and
-//! nothing else.
+//! The CloudEvents the imsys gateway administration desk sends, and nothing
+//! else.
 //!
 //! Every [`EventType`] names a type the desk actually puts on the wire, with
 //!
@@ -12,25 +12,42 @@
 //! The desk's sending path takes all three from here, so no handler decides
 //! them. Receivers route by `dataschema`, never by `type`.
 //!
-//! The crate has no dependencies and no `std`, and does no I/O.
+//! With default features the crate has no dependencies, no `std` and no
+//! allocator, and does no I/O. Features add, in layers:
+//!
+//! - `serde`: typed `data` for each type ([`payload`]);
+//! - `envelope`: build and open whole events on `cloudevents-kit`
+//!   ([`envelope`]), with the partition key, the classification and the actor
+//!   as required arguments;
+//! - `schema`: each type's published JSON Schema ([`EventType::schema`]).
 //!
 //! ```
-//! use gwa_events::{Classification, EventType, PersonalData, READ_COMPLETED};
+//! use gwa_events::{Classification, DELIVERY_ACCEPTED, EventType, PersonalData};
 //!
-//! let kind: EventType = "de.imsys.gateway.read.completed".parse().unwrap();
-//! assert_eq!(kind, READ_COMPLETED);
+//! let kind: EventType = "de.imsys.gateway.delivery.accepted".parse().unwrap();
+//! assert_eq!(kind, DELIVERY_ACCEPTED);
+//! assert_eq!(gwa_events::find("de.imsys.gateway.delivery.accepted"), Some(kind));
 //! assert_eq!(kind.classification(), Classification::Confidential);
 //! assert_eq!(kind.personal_data(), Some(PersonalData::Standard));
 //! assert_eq!(
 //!     kind.dataschema(),
-//!     "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.read.completed.json"
+//!     "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.accepted.json"
 //! );
-//! assert!("de.imsys.gateway.read.invented".parse::<EventType>().is_err());
+//! assert!("de.imsys.gateway.delivery.invented".parse::<EventType>().is_err());
 //! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+#[cfg(feature = "serde")]
+extern crate alloc;
+
+#[cfg(feature = "envelope")]
+pub mod envelope;
+#[cfg(feature = "serde")]
+pub mod payload;
 
 use core::fmt;
 use core::str::FromStr;
@@ -81,6 +98,39 @@ impl EventType {
     }
 }
 
+#[cfg(feature = "schema")]
+impl EventType {
+    /// The published JSON Schema of this type's `data`, byte for byte the
+    /// document at [`EventType::dataschema`].
+    #[must_use]
+    pub fn schema(self) -> &'static str {
+        match self.name {
+            "de.imsys.gateway.delivery.accepted" => {
+                include_str!("../schemas/de.imsys.gateway.delivery.accepted.json")
+            }
+            "de.imsys.gateway.delivery.failed" => {
+                include_str!("../schemas/de.imsys.gateway.delivery.failed.json")
+            }
+            "de.imsys.gateway.delivery.superseded" => {
+                include_str!("../schemas/de.imsys.gateway.delivery.superseded.json")
+            }
+            _ => unreachable!("every catalogued type has a published schema"),
+        }
+    }
+}
+
+/// The catalogued type named `name`, if imsys sends it.
+#[must_use]
+pub fn find(name: &str) -> Option<EventType> {
+    ALL.iter().copied().find(|t| t.name == name)
+}
+
+/// Every catalogued type, in wire-name order.
+#[must_use]
+pub const fn all() -> &'static [EventType] {
+    ALL
+}
+
 impl fmt::Display for EventType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name)
@@ -109,10 +159,7 @@ impl FromStr for EventType {
     type Err = UnknownEventType;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        ALL.iter()
-            .copied()
-            .find(|t| t.name == s)
-            .ok_or(UnknownEventType)
+        find(s).ok_or(UnknownEventType)
     }
 }
 
@@ -237,19 +284,22 @@ macro_rules! catalogue {
 }
 
 catalogue! {
-    /// A gateway read reached the meter and its readings are committed.
-    READ_COMPLETED = "de.imsys.gateway.read.completed";
-    /// A gateway read ended without readings, for example because the gateway
-    /// could not reach its meter.
-    READ_FAILED = "de.imsys.gateway.read.failed";
-    /// An operator replaced a pending read with a successor after the gateway's
-    /// target changed. The successor's outcome follows as its own event.
-    READ_SUPERSEDED = "de.imsys.gateway.read.superseded";
+    /// A gateway accepted a delivery order and sends the readings, signed and
+    /// encrypted, to the EMT named in its processing profile.
+    DELIVERY_ACCEPTED = "de.imsys.gateway.delivery.accepted";
+    /// A gateway refused a delivery order, for example because it could not
+    /// read its meter. Nothing was delivered.
+    DELIVERY_FAILED = "de.imsys.gateway.delivery.failed";
+    /// An operator replaced a pending order with a successor after the
+    /// gateway's target changed. The successor's outcome follows as its own event.
+    DELIVERY_SUPERSEDED = "de.imsys.gateway.delivery.superseded";
 }
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+    use std::format;
 
     #[test]
     fn every_type_is_namespaced_versioned_and_household_data() {
@@ -264,6 +314,15 @@ mod tests {
             assert_eq!(kind.classification(), Classification::Confidential);
             assert_eq!(kind.personal_data(), Some(PersonalData::Standard));
             assert_eq!(kind.as_str().parse(), Ok(*kind));
+        }
+    }
+
+    #[cfg(feature = "schema")]
+    #[test]
+    fn each_embedded_schema_is_the_one_its_dataschema_names() {
+        for kind in all() {
+            let id = format!("\"$id\": \"{}\"", kind.dataschema());
+            assert!(kind.schema().contains(&id), "{kind}");
         }
     }
 

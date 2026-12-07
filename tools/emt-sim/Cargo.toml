@@ -1,0 +1,16 @@
+[package]
+name = "emt-sim"
+description = "Lab metering data system that receives signed, encrypted gateway deliveries as EMT"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sim-console.workspace = true
+axum.workspace = true
+serde_json.workspace = true
+openssl.workspace = true
+smgw-wan = { workspace = true, features = ["transport", "cms"] }
+tokio.workspace = true

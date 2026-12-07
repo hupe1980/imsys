@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+Ermitteln der sichtbaren WMBUS-Geräte
+
+GET /smgw/cosem/ldevs/emfc0a12345678.sm/objects/01005e3180ab
+GET /smgw/cosem/ldevs/<SMGW-ID>.sm/objects/01005e3180ab
+-->
+<wmas:object class_id="32805" class_version="1"
+             id="01005e3180ab.emfc0a12345678.sm"
+             xmlns:wmas="urn:k461-dke-de:wmbus_address_setup-1"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema"
+             xmlns:cox="urn:k461-dke-de:extension-1">
+    <wmas:attributes>
+        <cox:logical_name>01005e3180ab.emfc0a12345678.sm</cox:logical_name>
+        <!-- Liste der sichtbaren Geräte -->
+        <wmas:visible_devices>
+            <wmas:visible_device>
+                <wmas:capture_time>2024-07-01T00:00:00</wmas:capture_time>
+                <wmas:peer_wMBus_address>
+                    <wmas:manufacturer_ID>50000</wmas:manufacturer_ID>
+                    <wmas:identification_number>500000000</wmas:identification_number>
+                    <wmas:version_ID>235</wmas:version_ID>
+                    <wmas:device_type>245</wmas:device_type>
+                </wmas:peer_wMBus_address>
+                <wmas:meter_identification>
+                    <wmas:manufacturer_ID>50000</wmas:manufacturer_ID>
+                    <wmas:identification_number>500000000</wmas:identification_number>
+                    <wmas:version_ID>235</wmas:version_ID>
+                    <wmas:device_type>245</wmas:device_type>
+                </wmas:meter_identification>
+                <wmas:meter_status>0</wmas:meter_status>
+                <wmas:meter_accessibility>255</wmas:meter_accessibility>
+                <wmas:RSSI_value>25</wmas:RSSI_value>
+                <wmas:wMBus_com_status>4</wmas:wMBus_com_status>
+            </wmas:visible_device>
+            <wmas:visible_device>
+                <wmas:capture_time>2024-07-01T00:00:00</wmas:capture_time>
+                <wmas:peer_wMBus_address>
+                    <wmas:manufacturer_ID>50000</wmas:manufacturer_ID>
+                    <wmas:identification_number>500000000</wmas:identification_number>
+                    <wmas:version_ID>235</wmas:version_ID>
+                    <wmas:device_type>245</wmas:device_type>
+                </wmas:peer_wMBus_address>
+                <wmas:meter_identification>
+                    <wmas:manufacturer_ID>50000</wmas:manufacturer_ID>
+                    <wmas:identification_number>500000000</wmas:identification_number>
+                    <wmas:version_ID>235</wmas:version_ID>
+                    <wmas:device_type>245</wmas:device_type>
+                </wmas:meter_identification>
+                <wmas:meter_status>1</wmas:meter_status>
+                <wmas:meter_accessibility>0</wmas:meter_accessibility>
+                <wmas:RSSI_value>25</wmas:RSSI_value>
+                <wmas:wMBus_com_status>4</wmas:wMBus_com_status>
+            </wmas:visible_device>
+        </wmas:visible_devices>
+        <!-- Parameter der Erfassung -->
+        <wmas:install_mode_enable>1</wmas:install_mode_enable>
+        <wmas:max_size>10</wmas:max_size>
+        <wmas:cleanup_time>10</wmas:cleanup_time>
+    </wmas:attributes>
+</wmas:object>

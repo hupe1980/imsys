@@ -3,8 +3,8 @@
   "info": {
     "title": "imsys gateway administration desk",
     "version": "1",
-    "summary": "Submit, dispatch and inspect smart meter gateway reads.",
-    "description": "The REST API of `gwad`, the operator desk of a smart meter gateway administrator. A consumer submits a read of a commissioned gateway with its own `client_reference`, an employee with the dispatcher role dispatches it, and the outcome arrives as a signed CloudEvent carrying the same reference (`de.imsys.gateway.read.completed`, `…failed`, `…superseded`; see https://hupe1980.github.io/imsys/guide/events/).\n\n**Idempotency.** `submitRead` takes `client_reference` in the body and the same value in `Idempotency-Key` (conventions REF-1 to REF-5). A repeat with the same content returns the original read with `201`. The same reference with other content is refused with `422`, a missing or differing header with `400`, a repeat that cannot wait for the first with `409`. References belong to the authenticated employee and are remembered as long as the read exists; reads are never deleted, so the window exceeds 30 days.\n\n**Errors** are RFC 9457 problem details. **Values** are exact: `coefficient × 10^scale`, the coefficient as a decimal string.\n\n**Agents.** Read operations declare `x-mcp` with level `read`. Submitting, dispatching and superseding declare none and are not exposed to an agent (AUT-1, AUT-3). The desk runs no model.",
+    "summary": "Order smart meter gateways to deliver to their EMT, dispatch the orders and follow their outcome.",
+    "description": "The REST API of `gwad`, the operator desk of a smart meter gateway administrator. A consumer submits a delivery order for a commissioned gateway with its own `client_reference`, an employee with the dispatcher role dispatches it, and the outcome arrives as a signed CloudEvent carrying the same reference (`de.imsys.gateway.delivery.accepted`, `…failed`, `…superseded`; see https://hupe1980.github.io/imsys/guide/events/).\n\n**No values.** The gateway sends the readings, signed and encrypted, to the external market participant (EMT) its processing profile names. The administrator never receives, stores or shows them (TR-03109-1 v2.0 §2.2.3); an order records only the gateway's answer.\n\n**Idempotency.** `submitOrder` takes `client_reference` in the body and the same value in `Idempotency-Key` (conventions REF-1 to REF-5). A repeat with the same content returns the original order with `201`. The same reference with other content is refused with `422`, a missing or differing header with `400`, a repeat that cannot wait for the first with `409`. References belong to the authenticated employee and are remembered as long as the order exists; orders are never deleted, so the window exceeds 30 days.\n\n**Errors** are RFC 9457 problem details.\n\n**Agents.** Read operations declare `x-mcp` with level `read`. Submitting, dispatching and superseding declare none and are not exposed to an agent (AUT-1, AUT-3). The desk runs no model.",
     "license": {
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
@@ -26,8 +26,8 @@
   ],
   "tags": [
     {
-      "name": "reads",
-      "description": "Profile reads of commissioned gateways and their dispatch receipts"
+      "name": "orders",
+      "description": "Delivery orders to commissioned gateways and their dispatch receipts. The gateway sends the readings to its EMT; the desk records only the gateway's answer."
     },
     {
       "name": "gateways",
@@ -39,15 +39,15 @@
     }
   ],
   "paths": {
-    "/reads": {
+    "/orders": {
       "get": {
-        "operationId": "listReads",
+        "operationId": "listOrders",
         "tags": [
-          "reads"
+          "orders"
         ],
-        "summary": "List reads in the employee's assignments, newest first",
+        "summary": "List delivery orders in the employee's assignments, newest first",
         "x-mcp": {
-          "tool": "list_reads",
+          "tool": "list_orders",
           "level": "read"
         },
         "parameters": [
@@ -58,8 +58,8 @@
               "type": "string",
               "enum": [
                 "pending",
-                "succeeded",
-                "meter_unavailable",
+                "accepted",
+                "failed",
                 "superseded"
               ]
             }
@@ -91,7 +91,7 @@
           {
             "name": "pin",
             "in": "query",
-            "description": "With `recipient`: only reads bound to this certificate fingerprint.",
+            "description": "With `recipient`: only orders bound to this certificate fingerprint.",
             "schema": {
               "type": "string",
               "pattern": "^[0-9a-fA-F]{64}$"
@@ -118,11 +118,11 @@
         ],
         "responses": {
           "200": {
-            "description": "A page of reads",
+            "description": "A page of orders",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReadPage"
+                  "$ref": "#/components/schemas/OrderPage"
                 }
               }
             }
@@ -142,20 +142,21 @@
           "504": {
             "$ref": "#/components/responses/Timeout"
           }
-        }
+        },
+        "description": "Orders the caller may see, newest first, 50 per page. Filter by `state`, by the latest receipt's `dispatch_state`, or by gateway `recipient`. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts."
       },
       "post": {
-        "operationId": "submitRead",
+        "operationId": "submitOrder",
         "tags": [
-          "reads"
+          "orders"
         ],
-        "summary": "Submit a read of a commissioned gateway",
-        "description": "Binds the gateway's current active revision. The read covers three quarter-hours from `window_start`. It stays pending until a dispatcher dispatches it.",
+        "summary": "Order a commissioned gateway to deliver to its EMT",
+        "description": "Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.",
         "x-idempotency": {
           "header": "Idempotency-Key",
           "body": "client_reference",
           "scope": "authenticated employee",
-          "retention": "as long as the read exists; reads are never deleted"
+          "retention": "as long as the order exists; orders are never deleted"
         },
         "parameters": [
           {
@@ -167,24 +168,24 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NewRead"
+                "$ref": "#/components/schemas/NewOrder"
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "The read, for the first request and every identical repeat",
+            "description": "The order, for the first request and every identical repeat",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Read"
+                  "$ref": "#/components/schemas/Order"
                 }
               }
             },
             "headers": {
               "Location": {
-                "description": "The read's URL.",
+                "description": "The order's URL.",
                 "schema": {
                   "type": "string",
                   "format": "uri-reference"
@@ -225,7 +226,7 @@
             "$ref": "#/components/responses/TooLarge"
           },
           "422": {
-            "description": "This `client_reference` already names a read of another gateway, revision or window",
+            "description": "This `client_reference` already names an order of another gateway, revision, kind or window",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -246,15 +247,15 @@
         }
       }
     },
-    "/reads/{id}": {
+    "/orders/{id}": {
       "get": {
-        "operationId": "getRead",
+        "operationId": "getOrder",
         "tags": [
-          "reads"
+          "orders"
         ],
-        "summary": "Show a read with its result, receipts and attempts",
+        "summary": "Show an order with its outcome, receipts and attempts",
         "x-mcp": {
-          "tool": "get_read",
+          "tool": "get_order",
           "level": "read"
         },
         "parameters": [
@@ -262,7 +263,7 @@
             "name": "id",
             "in": "path",
             "required": true,
-            "description": "The read's ID.",
+            "description": "The order's ID.",
             "schema": {
               "type": "integer",
               "format": "int64",
@@ -282,11 +283,11 @@
         ],
         "responses": {
           "200": {
-            "description": "The read",
+            "description": "The order",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReadDetail"
+                  "$ref": "#/components/schemas/OrderDetail"
                 }
               }
             }
@@ -309,23 +310,24 @@
           "504": {
             "$ref": "#/components/responses/Timeout"
           }
-        }
+        },
+        "description": "One order: its gateway, certificate pin, kind and window, its state, its receipts and wake-up attempts, and with state `failed` the gateway's refusal. It never holds a reading: the gateway delivers those to its EMT. `erased` means the household was erased and its metering point is gone."
       }
     },
-    "/reads/{id}/dispatches": {
+    "/orders/{id}/dispatches": {
       "post": {
-        "operationId": "dispatchRead",
+        "operationId": "dispatchOrder",
         "tags": [
-          "reads"
+          "orders"
         ],
-        "summary": "Dispatch a pending read after reviewing its latest receipt",
+        "summary": "Dispatch a pending order after reviewing its latest receipt",
         "description": "`after` is the number of the latest receipt the employee reviewed, `0` for none. A lost response is repeated with the same body; it returns the same receipt.",
         "parameters": [
           {
             "name": "id",
             "in": "path",
             "required": true,
-            "description": "The read's ID.",
+            "description": "The order's ID.",
             "schema": {
               "type": "integer",
               "format": "int64",
@@ -386,7 +388,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Review the read again: a newer receipt, a changed target or no callback listener (`Location` names the read)",
+            "description": "Review the order again: a newer receipt, a changed target or no callback listener (`Location` names the order)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -410,11 +412,11 @@
         }
       }
     },
-    "/reads/{id}/dispatches/{number}": {
+    "/orders/{id}/dispatches/{number}": {
       "get": {
         "operationId": "getDispatch",
         "tags": [
-          "reads"
+          "orders"
         ],
         "summary": "Show one dispatch receipt",
         "x-mcp": {
@@ -426,7 +428,7 @@
             "name": "id",
             "in": "path",
             "required": true,
-            "description": "The read's ID.",
+            "description": "The order's ID.",
             "schema": {
               "type": "integer",
               "format": "int64",
@@ -474,22 +476,23 @@
           "504": {
             "$ref": "#/components/responses/Timeout"
           }
-        }
+        },
+        "description": "One dispatch receipt of an order: the employee who dispatched it, its state, attempts against the maximum, its deadline and, when it ended, the reason. Receipt numbers start at 1; `get_order` lists them."
       }
     },
-    "/reads/{id}/supersede": {
+    "/orders/{id}/supersede": {
       "post": {
-        "operationId": "supersedeRead",
+        "operationId": "supersedeOrder",
         "tags": [
-          "reads"
+          "orders"
         ],
-        "summary": "Replace a pending read on an older revision with a reviewed successor",
+        "summary": "Replace a pending order on an older revision with a reviewed successor",
         "parameters": [
           {
             "name": "id",
             "in": "path",
             "required": true,
-            "description": "The read's ID.",
+            "description": "The order's ID.",
             "schema": {
               "type": "integer",
               "format": "int64",
@@ -509,11 +512,11 @@
         },
         "responses": {
           "200": {
-            "description": "The superseded read, naming its successor",
+            "description": "The superseded order, naming its successor",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Read"
+                  "$ref": "#/components/schemas/Order"
                 }
               }
             }
@@ -531,7 +534,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The read is not pending or the revision is not the current one",
+            "description": "The order is not pending or the revision is not the current one",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -622,7 +625,8 @@
           "504": {
             "$ref": "#/components/responses/Timeout"
           }
-        }
+        },
+        "description": "Gateways the caller may see, ordered by name, 50 per page. `search` matches the start of a name or an exact recipient. Pass `next` as `after` for the next page. Call `get_gateway` for one gateway's history and installation."
       }
     },
     "/gateways/{recipient}": {
@@ -687,7 +691,8 @@
           "504": {
             "$ref": "#/components/responses/Timeout"
           }
-        }
+        },
+        "description": "One gateway: its name, active revision and certificate pin, its revision history, and the metering point and units bound to it."
       }
     },
     "/session": {
@@ -751,7 +756,8 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "The 64-hex credential `gwad grant` prints, on a desk without a workforce provider."
+        "description": "The 64-hex credential `gwad grant` prints, on a desk without a workforce provider; or a platform account's RFC 9068 access token (`typ` `at+jwt`) from an issuer in `GWAD_ACCOUNTS_CONFIG`, for the desk as audience. `GET /.well-known/oauth-protected-resource` names the issuers (RFC 9728).",
+        "bearerFormat": "hex credential or RFC 9068 JWT"
       },
       "session": {
         "type": "apiKey",
@@ -785,17 +791,25 @@
         }
       },
       "Unauthorized": {
-        "description": "No current credential or session",
+        "description": "No current credential, session or accepted token. `WWW-Authenticate` names the scheme and, on a desk with platform accounts, the RFC 9728 metadata.",
         "content": {
           "application/problem+json": {
             "schema": {
               "$ref": "#/components/schemas/Problem"
             }
           }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "description": "`Bearer`, with `resource_metadata` when the desk takes platform tokens and `error=\"invalid_token\"` when a token was refused.",
+            "schema": {
+              "type": "string"
+            }
+          }
         }
       },
       "Forbidden": {
-        "description": "A viewer tried to write, or a workforce write lacks its CSRF token",
+        "description": "A viewer tried to write, a platform account tried to dispatch or supersede, or a workforce write lacks its CSRF token",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -805,7 +819,7 @@
         }
       },
       "NotFound": {
-        "description": "No such read or gateway in the employee's assignments",
+        "description": "No such order or gateway in the employee's assignments",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -825,7 +839,7 @@
         }
       },
       "Unavailable": {
-        "description": "The database is unavailable or the read is busy; repeat after `Retry-After`",
+        "description": "The database is unavailable or the order is busy; repeat after `Retry-After`",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -892,13 +906,14 @@
         "pattern": "^[!-~]([ -~]*[!-~])?$",
         "description": "Opaque, chosen by the sender, compared byte for byte (conventions REF-1)."
       },
-      "NewRead": {
+      "NewOrder": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "client_reference",
           "recipient",
           "revision",
+          "kind",
           "window_start"
         ],
         "properties": {
@@ -915,6 +930,9 @@
             "format": "int64",
             "minimum": 1,
             "description": "The gateway revision the submitter reviewed; it must still be the current, active one."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OrderKind"
           },
           "window_start": {
             "type": "integer",
@@ -961,52 +979,21 @@
           }
         }
       },
-      "Record": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "reference_utc",
-          "measured_utc",
-          "coefficient",
-          "scale",
-          "meter_status"
+      "OrderKind": {
+        "type": "string",
+        "enum": [
+          "historic",
+          "on_demand"
         ],
-        "properties": {
-          "reference_utc": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The quarter-hour, Unix seconds."
-          },
-          "measured_utc": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "coefficient": {
-            "type": "string",
-            "pattern": "^-?[0-9]+$",
-            "description": "Exact integer; the value is coefficient × 10^scale in Wh."
-          },
-          "scale": {
-            "type": "integer",
-            "minimum": -128,
-            "maximum": 127
-          },
-          "meter_status": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "minimum": 0,
-            "maximum": 4294967295
-          }
-        }
+        "description": "`historic`: the gateway exports the three quarter-hours from its profile history (FA.DoReqExportHistoricMeterReadings). `on_demand`: it delivers the current reading now (FA.DoOnDemandDelivery)."
       },
-      "Read": {
+      "Order": {
         "type": "object",
         "additionalProperties": true,
         "required": [
           "id",
           "state",
+          "kind",
           "recipient",
           "pin",
           "window_start",
@@ -1024,10 +1011,11 @@
             "type": "string",
             "enum": [
               "pending",
-              "succeeded",
-              "meter_unavailable",
+              "accepted",
+              "failed",
               "superseded"
-            ]
+            ],
+            "description": "`accepted`: the gateway took the order and delivers to its EMT. `failed`: it refused; `failure` and `refusal` say why."
           },
           "recipient": {
             "type": "string",
@@ -1037,11 +1025,12 @@
           "pin": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "SHA-256 of the gateway certificate the read is bound to."
+            "description": "SHA-256 of the gateway certificate the order is bound to."
           },
           "window_start": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Start of the first quarter-hour, in Unix seconds. For an on-demand order its UTC day is the meter reading date."
           },
           "revision": {
             "type": "integer",
@@ -1063,11 +1052,11 @@
               "string",
               "null"
             ],
-            "description": "The metering point bound when the read was submitted."
+            "description": "The metering point bound when the order was submitted."
           },
           "erased": {
             "type": "boolean",
-            "description": "The household was erased; readings and metering point are gone."
+            "description": "The household was erased; the metering point is gone."
           },
           "created_by": {
             "type": "string"
@@ -1093,14 +1082,6 @@
               "null"
             ]
           },
-          "records": {
-            "type": "array",
-            "maxItems": 3,
-            "items": {
-              "$ref": "#/components/schemas/Record"
-            },
-            "description": "With state `succeeded`."
-          },
           "successor": {
             "type": "string",
             "description": "With state `superseded`."
@@ -1113,13 +1094,29 @@
           "reason": {
             "type": "string",
             "description": "With state `superseded`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OrderKind"
+          },
+          "failure": {
+            "type": "string",
+            "enum": [
+              "meter_unavailable",
+              "refused"
+            ],
+            "description": "With state `failed`: `meter_unavailable` when the gateway could not read its meter, otherwise `refused`."
+          },
+          "refusal": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9]{1,8}\\.[0-9]{1,10}\\.[0-9]{1,10}$",
+            "description": "With state `failed`: the gateway's cor:error as VENDOR.EVENT.SUB, for example FNN.16004.1."
           }
         }
       },
-      "ReadDetail": {
+      "OrderDetail": {
         "allOf": [
           {
-            "$ref": "#/components/schemas/Read"
+            "$ref": "#/components/schemas/Order"
           },
           {
             "type": "object",
@@ -1208,12 +1205,13 @@
           }
         ]
       },
-      "ReadSummary": {
+      "OrderSummary": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "id",
           "state",
+          "kind",
           "recipient",
           "window_start",
           "revision",
@@ -1226,7 +1224,16 @@
             "type": "string"
           },
           "state": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "failed",
+              "superseded"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OrderKind"
           },
           "recipient": {
             "type": "string",
@@ -1243,7 +1250,7 @@
           },
           "changed": {
             "type": "boolean",
-            "description": "The gateway's current revision differs from the read's."
+            "description": "The gateway's current revision differs from the order's."
           },
           "name": {
             "type": "string"
@@ -1273,19 +1280,19 @@
           }
         }
       },
-      "ReadPage": {
+      "OrderPage": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "reads",
+          "orders",
           "next",
           "previous"
         ],
         "properties": {
-          "reads": {
+          "orders": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ReadSummary"
+              "$ref": "#/components/schemas/OrderSummary"
             }
           },
           "next": {
@@ -1306,7 +1313,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "read",
+          "order",
           "number",
           "employee",
           "employee_id",
@@ -1318,10 +1325,10 @@
           "next_eligible_at",
           "reason",
           "monitor",
-          "read_url"
+          "order_url"
         ],
         "properties": {
-          "read": {
+          "order": {
             "type": "string"
           },
           "number": {
@@ -1377,7 +1384,7 @@
             "type": "string",
             "format": "uri-reference"
           },
-          "read_url": {
+          "order_url": {
             "type": "string",
             "format": "uri-reference"
           }
@@ -1560,6 +1567,7 @@
         "required": [
           "employee",
           "employee_id",
+          "authtype",
           "writable",
           "has_scope",
           "csrf"
@@ -1571,9 +1579,16 @@
           "employee_id": {
             "type": "string"
           },
+          "authtype": {
+            "enum": [
+              "user",
+              "service_account"
+            ],
+            "description": "`service_account` for a platform account: it reads, and with `writable` places orders, but never dispatches or supersedes."
+          },
           "writable": {
             "type": "boolean",
-            "description": "Dispatcher role."
+            "description": "Dispatcher role; for a platform account, the submitter role."
           },
           "has_scope": {
             "type": "boolean"

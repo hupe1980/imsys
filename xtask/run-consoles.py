@@ -1,4 +1,4 @@
-"""Launch the GWA desk and both simulator consoles on commissioned gateway routes.
+"""Launch the GWA desk and the meter, gateway and EMT consoles on commissioned gateway routes.
 
 `just demo` runs it with --fleet --demo, `just dev` with --fleet --dev.
 """
@@ -21,6 +21,7 @@ from commissioning import commission, upsert, write_policy
 from dispatch_fixture import private_api as request, submit, until
 from gwad_postgres import disposable_database
 from service_build import ROOT, build, build_desk
+from token_issuer import issuer
 import db
 
 AUTO = "127.0.0.1:0"
@@ -91,17 +92,20 @@ def lab(command, bins, fleet, protocol, state=None, dev=False):
         meter, (meter_address, meter_ui) = launch(stack, [bins["mme-sim"], "--listen", AUTO,
             "--protocol", protocol, "--state", work / "meter.sqlite", "--ui", AUTO],
             ["LISTEN ", "UI meter "])
+        # The metering data system the gateway delivers to, as EMT.
+        emt, (emt_address, emt_ui) = launch(stack, [bins["emt-sim"], "serve", pki / "delivery/emt",
+            AUTO, RECIPIENT, "--ui", AUTO], ["READY emt-sim tcp=", "UI emt "])
         # Leave this port reserved until the simulator has both its own listeners.
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             callback = f"127.0.0.1:{sock.getsockname()[1]}"
             gateway, (udp, gateway_ui) = launch(stack, [bins["smgw-sim"], "serve",
-                pki / "management/smgw", work / "replay.redb", AUTO, callback, meter_address,
-                RECIPIENT, "--meter-protocol", protocol, "--ui", AUTO],
+                pki / "management/smgw", pki / "delivery/smgw", work / "replay.redb", AUTO, callback,
+                meter_address, emt_address, RECIPIENT, "--meter-protocol", protocol, "--ui", AUTO],
                 ["READY smgw-sim udp=", "UI gateway "])
         routes = [upsert(RECIPIENT, "Demo gateway", "demo", callback, udp)]
         bindings = [(RECIPIENT, "demo", pki / "management/gwa")]
-        devices = [meter, gateway]
+        devices = [meter, emt, gateway]
         if fleet:
             second = work / "second-pki"
             subprocess.run([bins["xtask"], "gen-pki", second], check=True)
@@ -109,19 +113,32 @@ def lab(command, bins, fleet, protocol, state=None, dev=False):
             other = "dlms" if protocol == "sml" else "sml"
             other_meter, (other_address,) = launch(stack, [bins["mme-sim"], "--listen", AUTO,
                 "--protocol", other, "--history", "gap", "--profile-delay-ms", "500"], ["LISTEN "])
-            other_gateway, (other_udp,) = launch(stack, [bins["smgw-sim"], "serve", second / "management/smgw",
-                work / "second.redb", AUTO, callback, other_address, "0e5453540000000002",
-                "--meter-protocol", other], ["READY smgw-sim udp="])
-            devices.extend([other_meter, other_gateway])
             other_recipient = "0e5453540000000002"
+            # The workshop gateway delivers to a metering data system of its own.
+            other_emt, (other_emt_address,) = launch(stack, [bins["emt-sim"], "serve",
+                second / "delivery/emt", AUTO, other_recipient], ["READY emt-sim tcp="])
+            other_gateway, (other_udp,) = launch(stack, [bins["smgw-sim"], "serve",
+                second / "management/smgw", second / "delivery/smgw", work / "second.redb", AUTO,
+                callback, other_address, other_emt_address, other_recipient,
+                "--meter-protocol", other], ["READY smgw-sim udp="])
+            devices.extend([other_meter, other_emt, other_gateway])
             routes.append(upsert(other_recipient, "Workshop gateway", "workshop", callback, other_udp))
             bindings.append((other_recipient, "workshop", second / "management/gwa"))
         os.environ["GWAD_PROVISIONING"] = str(write_policy(work, [callback], bindings))
         commission(bins["gwad"], work, routes, "initial", "Commission simulator fleet")
+        # The operator's identity provider, for platform accounts (D-019).
+        token_issuer, _ = stack.enter_context(issuer(work / "issuer"))
+        os.environ["GWAD_ACCOUNTS_CONFIG"] = str(work / "issuer/accounts.json")
+        subprocess.run([bins["gwad"], "account", "create", "mako", "mako MSB", "submitter",
+                        "--issuer", token_issuer, "--client", "mako-msb", "--all"], check=True)
         # In dev the desk comes from Vite, so gwad serves the API only.
         desk = [] if dev else ["--desk", str(build_desk())]
-        operator, (operator_ui,) = launch(stack, [bins["gwad"], "ui", AUTO, *desk], ["UI operator "])
+        operator, (operator_ui,) = launch(stack, [bins["gwad"], "ui", AUTO, *desk, "--mcp"],
+                                          ["UI operator "])
         credential = subprocess.check_output([bins["gwad"], "grant", "demo-dispatcher", "dispatcher", "--all"], text=True).strip()
+        # Agents read through MCP with a viewer credential of their own.
+        agent = subprocess.check_output([bins["gwad"], "grant", "demo-agent", "viewer", "--all"], text=True).strip()
+        mcp = f"{operator_ui}mcp  (Authorization: Bearer {agent})"
         operator_ui += "#access=" + credential
         # Advance the real simulated register and exercise the commissioned path.
         current = request(meter_ui, "meter")["readings"][-1]["utc"]
@@ -130,22 +147,30 @@ def lab(command, bins, fleet, protocol, state=None, dev=False):
                                                           "count":count})["utc"]
         for first in (0, 1800):
             origin, fragment = urldefrag(operator_ui)
-            read = submit(origin, fragment.removeprefix("access="), RECIPIENT, f"demo-{first}", 1, first)
+            order = submit(origin, fragment.removeprefix("access="), RECIPIENT, f"demo-{first}", 1, first)
             if first == 0:
-                request(operator_ui, f"v1/reads/{read['id']}/dispatches", {"after": 0}, 202)
-                result = until(lambda: request(operator_ui, f"v1/reads/{read['id']}"),
+                request(operator_ui, f"v1/orders/{order['id']}/dispatches", {"after": 0}, 202)
+                result = until(lambda: request(operator_ui, f"v1/orders/{order['id']}"),
                                lambda job: job["state"] != "pending" or job["receipt"]["state"] == "stopped")
-                if result["state"] != "succeeded":
-                    raise RuntimeError("Demo read could not reach the meter")
-        urls = {"MME_UI":meter_ui, "SMGW_UI":gateway_ui, "GWA_UI":operator_ui}
+                if result["state"] != "accepted":
+                    raise RuntimeError("The demo gateway did not accept its delivery order")
+                until(lambda: request(emt_ui, "emt")["deliveries"], lambda d: len(d) == 1)
+        urls = {"MME_UI":meter_ui, "SMGW_UI":gateway_ui, "EMT_UI":emt_ui, "GWA_UI":operator_ui}
+        issuer_env = {"TOKEN_ISSUER": token_issuer, "TOKEN_ISSUER_CA": str(work / "issuer/ca.pem")}
         if dev:
             vite, desk_url = desk_dev(stack, operator_ui)
             devices.append(vite)
             urls["GWA_UI"] = desk_url + "#" + urldefrag(operator_ui).fragment
         if command:
-            return subprocess.call(command, env={**os.environ, **urls, "IMSYS_LAB_DIR":directory, "IMSYS_XTASK":bins["xtask"], "IMSYS_GWAD":bins["gwad"]})
+            return subprocess.call(command, env={**os.environ, **urls, **issuer_env, "IMSYS_LAB_DIR":directory,
+                                                 "IMSYS_XTASK":bins["xtask"], "IMSYS_GWAD":bins["gwad"]})
         for key, url in urls.items():
             print(f"{key:8} {url}", flush=True)
+        print(f"{'MCP':8} {mcp}", flush=True)
+        desk = urldefrag(operator_ui).url.rstrip("/")
+        print(f"{'PLATFORM':8} curl -s --cacert {work}/issuer/ca.pem -u mako-msb:lab-secret-mako-msb "
+              f"-d grant_type=client_credentials -d resource={desk} {token_issuer}/token  (account mako)",
+              flush=True)
         print("Ctrl-C ends the session and removes the fixtures.", flush=True)
         while all(p.poll() is None for p in [*devices, operator]):
             time.sleep(.5)
@@ -163,7 +188,7 @@ if __name__ == "__main__":
     mode.add_argument("--dev", action="store_true",
                       help="use a fresh gwad_dev database in `just db-up`'s PostgreSQL and the desk on Vite")
     parser.add_argument("command", nargs=argparse.REMAINDER,
-                        help="-- COMMAND runs a check with MME_UI, SMGW_UI and GWA_UI")
+                        help="-- COMMAND runs a check with MME_UI, SMGW_UI, EMT_UI and GWA_UI")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     try:

@@ -1,10 +1,31 @@
-//! The HTTP shell `gwad` is built on: RFC 9457 problem details, the request
-//! guard (Host, budget, timeout), strict security headers, the workforce
-//! sign-in routes and the built desk's files. Unpublished, like the other
-//! platforms' service kits; the published crates carry no daemon shell (D-018).
+//! The HTTP shell of a GWA desk: RFC 9457 problem details, the request guard
+//! (loopback, Host, budget, timeout), strict security headers, the workforce
+//! sign-in routes and the built desk's files; with `mcp`, the desk's reads as
+//! MCP tools, and with `oauth`, platform tokens (RFC 9068, RFC 9728).
+//!
+//! `gwad`, the reference administrator, serves its API, MCP tools and desk through it. Bring your own
+//! [`Router`] for the API; the shell answers every refusal as problem details.
+//!
+//! ```no_run
+//! use axum::{Router, routing::get};
+//! use gwa_service::{Desk, problem};
+//!
+//! # async fn run() -> std::io::Result<()> {
+//! let api = Router::new().route("/v1/hello", get(|| async {
+//!     problem(axum::http::StatusCode::IM_A_TEAPOT, "Ask a person.")
+//! }));
+//! let desk = Desk::bind("127.0.0.1:0".parse().unwrap())?;
+//! desk.serve(api, Router::new(), None, None).await
+//! # }
+//! ```
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod files;
+#[cfg(feature = "mcp")]
+pub mod mcp;
+#[cfg(feature = "oauth")]
+pub mod oauth;
 
 pub use files::DeskFiles;
 
@@ -41,7 +62,9 @@ pub struct Desk {
 
 /// The organization sign-in routes and the public HTTPS origin behind the proxy.
 pub struct Workforce<'a> {
+    /// The sign-in routes (`/auth/...`), mounted beside the API.
     pub routes: Router,
+    /// The HTTPS origin employees open; requests must name its host.
     pub origin: &'a str,
 }
 
@@ -52,6 +75,8 @@ struct Guard {
 }
 
 impl Desk {
+    /// Bind a loopback address; any other is refused, because the operator's
+    /// TLS proxy is what publishes the desk. Port 0 picks a free port.
     pub fn bind(address: SocketAddr) -> io::Result<Self> {
         if !address.ip().is_loopback() {
             return Err(io::Error::other("the desk requires a loopback address"));
@@ -64,18 +89,22 @@ impl Desk {
         })
     }
 
+    /// The bound address, with the port the system chose.
     pub fn address(&self) -> SocketAddr {
         self.address
     }
 
-    /// Serve the API under `/api`, the sign-in routes, `/desk.json` and, when
-    /// given, the desk's files. Without files the desk is API-only.
+    /// Serve the API under `/api`, `routes` beside it (such as `/mcp`), the
+    /// sign-in routes, `/desk.json` and, when given, the desk's files. Without
+    /// files the desk is API-only. Everything passes the same guard.
     pub async fn serve(
         self,
         api: Router,
+        routes: Router,
         files: Option<DeskFiles>,
         workforce: Option<Workforce<'_>>,
     ) -> io::Result<()> {
+        let extra = routes;
         let (host, url, routes, sign_in) = match workforce {
             Some(desk) => (
                 desk.origin
@@ -100,6 +129,7 @@ impl Desk {
         let files = files.map(Arc::new);
         let app = Router::new()
             .merge(routes)
+            .merge(extra)
             .route(
                 "/desk.json",
                 get(move || async move { Json(serde_json::json!({ "sign_in": sign_in })) }),
@@ -228,12 +258,15 @@ async fn security_headers(req: Request<Body>, next: Next) -> Response {
 /// An API error as RFC 9457 problem details (`application/problem+json`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
+    /// The HTTP status, repeated in the body.
     pub status: StatusCode,
+    /// One sentence for the person at the desk; clients decide by `status`.
     pub detail: String,
     retry_after: Option<u32>,
     location: Option<String>,
 }
 
+/// The error type of an API handler.
 pub type ApiError = Problem;
 
 impl Problem {
@@ -277,6 +310,7 @@ impl IntoResponse for Problem {
     }
 }
 
+/// A problem with this status and detail.
 pub fn problem(status: StatusCode, detail: impl Display) -> Problem {
     Problem {
         status,
@@ -285,9 +319,11 @@ pub fn problem(status: StatusCode, detail: impl Display) -> Problem {
         location: None,
     }
 }
+/// `400 Bad Request` with the error as detail.
 pub fn invalid(error: impl Display) -> Problem {
     problem(StatusCode::BAD_REQUEST, error)
 }
+/// `503 Service Unavailable`, for a dependency such as the database.
 pub fn unavailable(error: impl Display) -> Problem {
     problem(StatusCode::SERVICE_UNAVAILABLE, error)
 }
@@ -297,16 +333,47 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn every_request_passes_the_host_check_and_the_slot_limit() {
+        use tower::ServiceExt;
+        let guarded = |slots| {
+            Router::new()
+                .route("/api/v1/orders", get(|| async { "ok" }))
+                .layer(middleware::from_fn_with_state(
+                    Guard {
+                        host: "desk.test".into(),
+                        slots: Arc::new(Semaphore::new(slots)),
+                    },
+                    protect,
+                ))
+        };
+        let request = |host: &str| {
+            Request::get("/api/v1/orders")
+                .header(header::HOST, host)
+                .header(header::AUTHORIZATION, "Bearer any.platform.token")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let ok = guarded(1).oneshot(request("desk.test")).await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let elsewhere = guarded(1).oneshot(request("evil.test")).await.unwrap();
+        assert_eq!(elsewhere.status(), StatusCode::FORBIDDEN);
+        // Every slot taken: the request is refused before any authentication runs.
+        let busy = guarded(0).oneshot(request("desk.test")).await.unwrap();
+        assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(busy.headers()[header::RETRY_AFTER], "1");
+    }
+
+    #[tokio::test]
     async fn problems_are_rfc_9457_documents() {
         let response = problem(StatusCode::CONFLICT, "Refresh this read.")
             .retry_after(1)
-            .location("/api/v1/reads/7")
+            .location("/api/v1/orders/7")
             .into_response();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let headers = response.headers();
         assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
         assert_eq!(headers[header::RETRY_AFTER], "1");
-        assert_eq!(headers[header::LOCATION], "/api/v1/reads/7");
+        assert_eq!(headers[header::LOCATION], "/api/v1/orders/7");
         let body = axum::body::to_bytes(response.into_body(), 1024)
             .await
             .unwrap();
@@ -368,5 +435,41 @@ mod tests {
             response.headers()[header::CONTENT_TYPE],
             "text/plain; charset=utf-8"
         );
+    }
+
+    async fn post(address: SocketAddr, host: &str, path: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer.lines().next().unwrap_or_default().to_owned()
+    }
+
+    /// SR-006 (037): extra routes exist only when given, and pass the same guard.
+    #[tokio::test]
+    async fn extra_routes_are_absent_unless_given_and_share_the_guard() {
+        let without = Desk::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let bare = without.address();
+        tokio::spawn(without.serve(Router::new(), Router::new(), None, None));
+        let with = Desk::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let served = with.address();
+        let mcp = Router::new().route("/mcp", axum::routing::post(|| async { "ok" }));
+        tokio::spawn(with.serve(Router::new(), mcp, None, None));
+
+        assert!(
+            post(bare, &bare.to_string(), "/mcp")
+                .await
+                .contains(" 404 ")
+        );
+        assert!(
+            post(served, &served.to_string(), "/mcp")
+                .await
+                .contains(" 200 ")
+        );
+        assert!(post(served, "evil.example", "/mcp").await.contains(" 403 "));
     }
 }

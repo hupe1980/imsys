@@ -269,7 +269,7 @@ def probes(origin, work, local_credential):
             conn.close()
 
     assert request("GET", "/api/v1/session", headers={"Authorization": "Bearer " + local_credential})[0] == 401
-    form = urlencode({"return_to": "#queue?state=pending"})
+    form = urlencode({"return_to": "#orders?state=pending"})
     headers = {"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"}
     assert request("POST", "/auth/login", form, {**headers, "Origin": "https://elsewhere.example"})[0] == 403
     code, response, _ = request("POST", "/auth/login", form, headers)
@@ -453,7 +453,7 @@ def run():
             _, reply, _ = request(
                 "POST",
                 "/auth/login",
-                urlencode({"return_to": "#queue"}),
+                urlencode({"return_to": "#orders"}),
                 {"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"},
             )
             reply = {k.lower(): v for k, v in reply.items()}

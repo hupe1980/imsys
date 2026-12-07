@@ -1,5 +1,5 @@
 // Views are hash routes in the form the organization sign-in may return to
-// (`#queue?…`, `#job/7`): the desk's server checks that grammar before redirecting.
+// (`#orders?…`, `#order/7`): the desk's server checks that grammar before redirecting.
 import { useSyncExternalStore } from "react";
 
 export interface Route {
@@ -9,7 +9,7 @@ export interface Route {
 
 export function parse(hash: string): Route {
   const [page = "", query = ""] = hash.replace(/^#/, "").split("?");
-  return { page: page || "queue", query: new URLSearchParams(query) };
+  return { page: page || "orders", query: new URLSearchParams(query) };
 }
 
 type Updates = Record<string, string | number | null | undefined>;

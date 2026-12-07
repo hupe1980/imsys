@@ -13,6 +13,7 @@ pub struct QueueEntry {
     pub receipt: Option<ReceiptSummary>,
     pub id: String,
     pub state: String,
+    pub kind: String,
     pub recipient: String,
     #[serde(rename = "window_start")]
     pub first: i64,
@@ -38,7 +39,7 @@ impl Store {
         after: Option<i64>,
     ) -> Result<Page> {
         let mut q = QueryBuilder::<Postgres>::new(
-            "SELECT j.id, j.state, encode(g.recipient,'hex') AS recipient, j.first_utc,
+            "SELECT j.id, j.state, j.kind, encode(g.recipient,'hex') AS recipient, j.first_utc,
                     j.revision, j.revision<>g.current_revision AS changed, r.name,
                     d.number, d.state AS dispatch_state
              FROM gwad.jobs j JOIN gwad.gateways g ON g.id=j.gateway_id
@@ -106,6 +107,7 @@ impl Store {
                     receipt,
                     id: row.try_get::<i64, _>("id")?.to_string(),
                     state: row.try_get("state")?,
+                    kind: row.try_get("kind")?,
                     recipient: row.try_get("recipient")?,
                     first: row.try_get("first_utc")?,
                     name: row.try_get("name")?,

@@ -1,10 +1,10 @@
 +++
-title = "Run the gateway, administrator and meter"
-description = "Submit a durable GWA read, recover it after restarting the worker, and backfill an interrupted DLMS meter profile."
+title = "Run the administrator, gateway, meter and EMT"
+description = "Order a gateway to deliver to its EMT, recover the order after restarting the worker, and backfill an interrupted DLMS meter profile."
 weight = 9
 +++
 
-`gwad` administers the gateway and serves the GWA desk. The tools `smgw-sim` and `mme-sim` simulate that gateway and its electricity meter.
+`gwad` administers the gateway and serves the GWA desk. The tools `smgw-sim`, `mme-sim` and `emt-sim` simulate that gateway, its electricity meter and the external market participant (EMT) it delivers to. The administrator orders and the gateway delivers: meter values go from the gateway to the EMT, signed and encrypted, and never through `gwad` (TR-03109-1 v2.0 §2.2.3).
 
 ## Open the consoles
 
@@ -14,23 +14,26 @@ From the repository root, after `just doctor`:
 just demo
 ```
 
-It builds everything, starts a disposable PostgreSQL, two commissioned gateways with their meters and the desk, and prints three private links. The fixture contains sixteen simulated quarter-hours, one completed read and one pending read.
+It builds everything, starts a disposable PostgreSQL, two commissioned gateways with their meters and the desk, and an EMT for each gateway, and prints their private links. The fixture contains sixteen simulated quarter-hours, one accepted order and one pending order.
 
 | Workspace | Try it |
 | --- | --- |
 | mME | Open **Meter register**, enter Wh per interval and advance the clock. **Consumer display** shows completed periods. To restart the four histories, review the meter time and confirm **Clear display history**. |
-| SMGW | **Gateway status** shows the commissioned connections. Pause or resume wake-ups. Open **Event journal** to follow the callback and meter read. |
-| GWA | Open **Read queue → Pending**, select the read and choose **Dispatch read**. Return to the queue after the receipt appears. Reopen the read to inspect its attempts and values in Wh. Use **Gateway directory** to find a gateway by recipient or name and queue another window. |
+| SMGW | **Gateway status** shows the commissioned connections. Pause or resume wake-ups. Open **Event journal** to follow the callback, the meter read and the delivery. |
+| GWA | Open **Orders → Pending**, select the order and choose **Dispatch order**. Return to the orders after the receipt appears. Reopen the order to see the gateway's answer and its attempts. Use **New order** for a historic export or an on-demand delivery, and **Gateway directory** to find a gateway by recipient or name. |
+| EMT | **Deliveries** shows each window the gateway delivered with its exact values in Wh. A repeat of the same values is counted, not kept twice. **Refused** lists deliveries whose peer, signature or encryption did not match commissioning. |
 
-<figure class="shot"><picture><source media="(prefers-color-scheme: dark)" srcset="../../img/desk-read-dark.webp"><img src="../../img/desk-read-light.webp" alt="The GWA desk showing a completed read with its dispatch receipt" loading="lazy" width="1280"></picture><figcaption>Read details: the request, its dispatch receipt and the reservation that reached the meter. The desk follows your light or dark scheme and adapts to a phone.</figcaption></figure>
+<figure class="shot"><a href="../../img/desk-order-light.webp" title="Open full size"><picture><source media="(prefers-color-scheme: dark)" srcset="../../img/desk-order-dark.webp"><img src="../../img/desk-order-light.webp" alt="The GWA desk showing an accepted order with its delivery note and dispatch receipt" loading="lazy" width="1280"></picture></a><figcaption>Order details: what was ordered, the gateway's answer and the dispatch receipt. The desk follows your light or dark scheme and adapts to a phone.</figcaption></figure>
+
+<figure class="shot"><a href="../../img/emt-light.webp" title="Open full size"><picture><img src="../../img/emt-light.webp" alt="The EMT console with the latest delivery: three quarter-hour values in Wh" loading="lazy" width="1280"></picture></a><figcaption>The EMT console: the values arrive here, signed by the gateway and encrypted for the EMT. A repeated delivery of the same values is kept once.</figcaption></figure>
 
 The meter clock starts at 1970-01-01 00:00 UTC. Each service authorizes its own loopback browser session. Ctrl-C removes the fixtures, keys and database; `just demo-down` cleans up after a demo that was killed.
 
 ## Operate a fleet
 
-In **Gateway directory**, open **Demo gateway** and **Workshop gateway** to queue reads against two independently commissioned meters. Both gateways call the same GWA listener. Read details identify the employee who requested the read and who dispatched each attempt. If the revision changes, select **Review replacement revision**, check the target and reason, then **Queue successor read**.
+In **Gateway directory**, open **Demo gateway** and **Workshop gateway** to place orders for two independently commissioned meters. Both gateways call the same GWA listener and deliver to their own EMT. Order details identify the employee who placed the order and who dispatched each attempt. If the revision changes, select **Review replacement revision**, check the target and reason, then **Place successor order**.
 
-If a callback is interrupted, the detail view shows the receipt and its next eligible time. Use the receipt-state filter to find a stopped read. Review the reason before dispatching again. A changed revision requires a successor. Closing the browser leaves an accepted read running.
+If a callback is interrupted, the detail view shows the receipt and its next eligible time. Use the receipt-state filter to find a stopped order. Review the reason before dispatching again. A changed revision requires a successor. Closing the browser leaves an accepted dispatch running.
 
 For an organization deployment, follow the [workforce sign-in guide](../workforce/). For a local GWA console, run `gwad grant alex dispatcher RECIPIENT` or `gwad grant sam viewer --all` against the initialized database. Give the printed credential to its employee privately. Use it on the sign-in screen at the URL printed by `gwad ui ADDR --desk web/desk/dist`, after building the desk with `just desk`. Credentials expire after eight hours. Rerun the grant to rotate access or use `gwad revoke alex` to end it.
 
@@ -42,7 +45,7 @@ just services
 
 It uses the `just db-up` database or `GWAD_TEST_DATABASE_URL` when set, and a disposable PostgreSQL otherwise.
 
-The script builds all three binaries, provisions test credentials and verifies worker recovery, meter backfill and wake-up replay rejection on loopback.
+The script builds the four binaries, provisions test credentials and verifies worker recovery, meter backfill, the EMT's exact values and wake-up replay rejection on loopback.
 
 ## Drive the processes yourself
 
@@ -50,7 +53,7 @@ Build once and provision a fresh fixture directory. The generator refuses to ove
 
 ```sh
 cargo build --locked -p mme-sim
-cargo build --locked -p smgw-sim
+cargo build --locked -p smgw-sim -p emt-sim
 cargo build --locked -p gwad -p xtask
 just desk
 target/debug/xtask gen-pki target/services-pki
@@ -63,16 +66,22 @@ Run the meter in the first terminal. If port 4059 is occupied, choose a free por
 target/debug/mme-sim --listen 127.0.0.1:4059 --history gap
 ```
 
-Run one commissioned gateway in a second terminal. Its arguments select the private gateway bundle, replay database, UDP listen address, GWA callback address and meter address.
+Run the EMT in a second terminal. It holds the only key that opens a delivery and prints each one it accepts.
 
 ```sh
-target/debug/smgw-sim serve target/services-pki/management/smgw target/services-state/replay.redb \
-  127.0.0.1:41001 127.0.0.1:41002 127.0.0.1:4059
+target/debug/emt-sim serve target/services-pki/delivery/emt 127.0.0.1:41003
+```
+
+Run one commissioned gateway in a third terminal. Its arguments select the management and delivery bundles, the replay database, the UDP listen address, the GWA callback address, the meter address and the EMT address.
+
+```sh
+target/debug/smgw-sim serve target/services-pki/management/smgw target/services-pki/delivery/smgw \
+  target/services-state/replay.redb 127.0.0.1:41001 127.0.0.1:41002 127.0.0.1:4059 127.0.0.1:41003
 ```
 
 ## Commission the gateway
 
-In a third terminal, open a shell on a disposable PostgreSQL and initialize the catalog. Run the remaining commands in that shell. For a persistent installation, supply your own `GWAD_DATABASE_URL` instead.
+In a fourth terminal, open a shell on a disposable PostgreSQL and initialize the catalog. Run the remaining commands in that shell. For a persistent installation, supply your own `GWAD_DATABASE_URL` instead.
 
 ```sh
 python3 xtask/gwad-postgres.py -- "$SHELL"
@@ -97,39 +106,47 @@ target/debug/gwad inventory preview target/services-state/gateways.json > target
 cat target/services-state/review.json
 ```
 
-Check each recipient, before/after revision, fingerprint and pending-read count. Apply the reviewed file with a unique request ID and reason. Repeat the same command to recover its receipt after a disconnect. A conflict requires a fresh preview. Each manifest can contain up to 500 recipients and 1 MiB of JSON.
+Check each recipient, before/after revision, fingerprint and pending-order count. Apply the reviewed file with a unique request ID and reason. Repeat the same command to recover its receipt after a disconnect. A conflict requires a fresh preview. Each manifest can contain up to 500 recipients and 1 MiB of JSON.
 
 ```sh
 target/debug/gwad inventory apply target/services-state/review.json lab-install --reason "Commission demo gateway"
 target/debug/gwad inventory receipt lab-install
 ```
 
-## Submit, run and inspect a read
+## Place, run and inspect an order
 
-Submit binds the read to the current active revision, certificate and three-slot quarter-hour window. Run uses the committed route and checks its provisioned identity before sending. Use the ID printed by `submit` below.
+Submit binds the order to the current active revision, certificate and three-slot quarter-hour window. Add `--on-demand` for the current reading instead of a historic window. Run uses the committed route and checks its provisioned identity before sending. Use the ID printed by `submit` below.
 
 ```sh
-target/debug/gwad submit morning-read 0e5453540000000001 --window-start 0
+target/debug/gwad submit morning-order 0e5453540000000001 --window-start 0
 target/debug/gwad run 1
 target/debug/gwad get 1
 ```
 
-A successful read prints one `RECORD` per returned slot. Reuse the submission key to retrieve the same job. Use a new key for another recipient or window. Keys accept 1–128 ASCII letters, digits, dots, underscores and hyphens.
+`run` prints the gateway's answer, never a value:
+
+```text
+ORDER id=1 kind=historic state=accepted revision=1
+DELIVERY the gateway sends the readings to its EMT
+```
+
+The EMT terminal prints the delivery with its exact values, one `RECORD` per slot. Reuse the submission key to retrieve the same order. Use a new key for another recipient, kind or window. Keys accept 1–128 ASCII letters, digits, dots, underscores and hyphens.
 
 | State from `get` | Operator action |
 | --- | --- |
-| `pending` | For a one-shot CLI read, run the ID and inspect it after an interruption. For an accepted desk dispatch, follow its receipt. One worker owns the recipient during dispatch. Other recipients can run concurrently with their commissioned callback listeners. |
-| `completed` | Read the committed result. Both `get` and a repeated `run` return these exact records without contacting the gateway. |
-| `superseded` | Follow the successor ID to run or inspect the read with its replacement certificate. |
-| `failed` with `ERROR meter-unavailable` | The authenticated gateway reported a meter outage. Once the meter is healthy, submit a new key for a fresh read. |
+| `pending` | For a one-shot CLI order, run the ID and inspect it after an interruption. For an accepted desk dispatch, follow its receipt. One worker owns the recipient during dispatch. Other recipients can run concurrently with their commissioned callback listeners. |
+| `accepted` | The gateway took the order and delivered to its EMT. Both `get` and a repeated `run` return this answer without contacting the gateway. |
+| `superseded` | Follow the successor ID to run or inspect the order with its replacement certificate. |
+| `failed` with `REFUSED reason=meter-unavailable` | The authenticated gateway reported a meter outage (`TST.1.0`). Once the meter is healthy, submit a new key for a fresh order. |
+| `failed` with `REFUSED reason=refused` | The gateway refused the order itself; `refusal` names its WAN-API code. |
 
-An interrupted worker may read the meter twice. PostgreSQL commits the terminal state and records together. Use direct connections or session pooling so the worker holds its recipient lock until disconnect. Remote connections verify the server certificate and hostname. If the clock falls behind the last wake-up timestamp, retry when UTC catches up.
+An interrupted worker may order the same window twice, and the EMT then receives it twice; it keeps it once. PostgreSQL commits the answer and its event together. Use direct connections or session pooling so the worker holds its recipient lock until disconnect. Remote connections verify the server certificate and hostname. If the clock falls behind the last wake-up timestamp, retry when UTC catches up.
 
-To backfill the quarter-hour yourself, stop `mme-sim`, restart it on the same address with `--history filled`, and submit and run a new job. The 900-second slot should contain coefficient 12355 and scale −1, or **1235.5 Wh**. Stop the gateway and meter with Ctrl-C.
+To backfill the quarter-hour yourself, stop `mme-sim`, restart it on the same address with `--history filled`, and submit and run a new order. In the EMT terminal, the 900-second slot shows coefficient 12355 and scale −1, or **1235.5 Wh**. Stop the gateway, meter and EMT with Ctrl-C.
 
-## Replace a pending job after certificate rollover
+## Replace a pending order after certificate rollover
 
-Provision the replacement bundle and peer pin, then preview and apply the changed manifest. Review its receipt and use the new revision number to supersede the old read. A change to the route also needs review when the certificate stays the same.
+Provision the replacement bundle and peer pin, then preview and apply the changed manifest. Review its receipt and use the new revision number to supersede the old order. A change to the route also needs review when the certificate stays the same.
 
 ```sh
 target/debug/gwad supersede 1 2 --reason "Scheduled certificate renewal"
@@ -140,9 +157,9 @@ The successor keeps the recipient and window. Repeating the same command returns
 
 ## Understand the simulator boundary
 
-The roles and connection direction follow the BSI management workflow. The simulator's `GET /simulator/v1/meter-profile` exchanges fixture XML over mutually authenticated TLS. The profile is a local diagnostic resource. The separate LMN connection performs the DLMS/COSEM read. [BSI operating processes §3.1](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_Betriebsprozesse_v2_0.pdf?__blob=publicationFile&v=2) · [BSI Webservices annex §2.2](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_2_Webservices_v2_0.pdf?__blob=publicationFile&v=3)
+The roles and connection direction follow the BSI management workflow. After a signed wake-up the gateway calls back, and the administrator sends a WAN-API 2.0.0 order over mutually authenticated TLS: `POST …/requestHistoricMeterReadings` for a historic export or `PUT …/objects/01005e31803b` for an on-demand delivery. The gateway reads the meter over the separate LMN connection (DLMS/COSEM or SML), answers the order, and posts the values as an INFO-REPORT to its EMT: CMS SignedData by the gateway inside EnvelopedData for the EMT, over its own pinned TLS. The export inside is a lab representation of the TR-03109-1 Annex 2 content: gateway, meter, OBIS channel, unit and the captured rows. [BSI operating processes §3.1](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_Betriebsprozesse_v2_0.pdf?__blob=publicationFile&v=2) · [BSI Webservices annex §2.2](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_2_Webservices_v2_0.pdf?__blob=publicationFile&v=3)
 
-Give each daemon its own management credential bundle. Only the GWA bundle contains the wake-up private key. Each TLS endpoint trusts its management root and pins the commissioned peer leaf. The gateway keeps its last successfully read window in memory and retains accepted wake-up timestamps on disk. Run another gateway with its own commissioned identities, listener and replay store when simulating a separate installation. [Wake-up policy](../wakeup/) · [Security providers](../security/)
+Give each daemon its own management credential bundle. Only the GWA bundle contains the wake-up private key. Each TLS endpoint trusts its management root and pins the commissioned peer leaf. The gateway retains accepted wake-up timestamps on disk. Run another gateway with its own commissioned identities, listener and replay store when simulating a separate installation. [Wake-up policy](../wakeup/) · [Security providers](../security/)
 
 ## Measure during a gateway outage
 
@@ -155,7 +172,7 @@ usage 0 1800
 show
 ```
 
-The meter reports 40 deci-Wh of consumption and a final register of 1238.0 Wh. Reconnect the gateway and submit a fresh read job to recover the missing quarter-hours. The service lab commissions the first three slots. The meter itself retains the latest 96 observations and serves each new connection from a consistent snapshot. With this disposable invocation, restarting the meter opens a fresh register.
+The meter reports 40 deci-Wh of consumption and a final register of 1238.0 Wh. Reconnect the gateway and submit a fresh order to recover the missing quarter-hours. The service lab commissions the first three slots. The meter itself retains the latest 96 observations and serves each new connection from a consistent snapshot. With this disposable invocation, restarting the meter opens a fresh register.
 
 Run `cargo test --locked -p mme-sim --test outage` for the automated disconnect and reconnect scenario. [Meter API](../../api/mme/index.html)
 

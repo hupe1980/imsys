@@ -1,6 +1,6 @@
 +++
 title = "Workforce sign-in"
-description = "Connect the GWA desk to an organization identity provider, assign employee access and verify offboarding."
+description = "Connect the gwad desk to your OpenID Connect provider, grant employees viewer or dispatcher roles per gateway, and verify offboarding."
 weight = 10
 +++
 
@@ -34,7 +34,7 @@ gwad workforce rename alex "Alex Berger"
 
 Roles are `viewer` and `dispatcher`. Supply individual recipients, `--all` for the fleet, or `--none` to allow sign-in with an empty assignment. A label change preserves the employee ID and earlier audit labels. An employee with no binding sees an access-denied screen.
 
-Open a bookmarked queue and choose **Sign in with your organization**. After login, the employee returns to that view. **Sign out** ends the current desk session. An accepted dispatch keeps its original grant and deadline. Sessions expire within eight hours. Signing in on a ninth browser ends the oldest session. A role or assignment replacement applies to active sessions and prevents another reservation under the earlier dispatch grant.
+Open bookmarked orders and choose **Sign in with your organization**. After login, the employee returns to that view. **Sign out** ends the current desk session. An accepted dispatch keeps its original grant and deadline. Sessions expire within eight hours. Signing in on a ninth browser ends the oldest session. A role or assignment replacement applies to active sessions and prevents another reservation under the earlier dispatch grant.
 
 ## Verify offboarding
 

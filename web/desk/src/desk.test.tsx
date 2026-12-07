@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desk, dispatcher, serve } from "./test-support";
 
 const credentialMode = { body: { sign_in: "credential" } };
-const page = (reads: unknown[]) => ({ body: { reads, next: null, previous: null } });
+const page = (orders: unknown[]) => ({ body: { orders, next: null, previous: null } });
 const hostile = '<img src=x onerror="window.pwned=1">';
 
 beforeEach(() => sessionStorage.setItem("imsys-access", "secret"));
@@ -32,10 +32,11 @@ describe("the desk", () => {
     serve({
       "GET /desk.json": credentialMode,
       "GET /api/v1/session": { body: { ...dispatcher, writable: false } },
-      "GET /api/v1/reads": page([
+      "GET /api/v1/orders": page([
         {
           id: "7",
           state: "pending",
+          kind: "historic",
           recipient: "0e5453540000000001",
           window_start: 0,
           revision: 1,
@@ -45,19 +46,19 @@ describe("the desk", () => {
         },
       ]),
     });
-    desk("#queue");
+    desk("#orders");
     await screen.findByRole("link", { name: "#7" });
     expect(screen.getByText("ada · Viewer")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: /New read/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /New order/ })).toBeNull();
   });
 
   it("forgets the credential and drafts when the session ends (SR-004)", async () => {
-    sessionStorage.setItem("imsys-draft:0e5453540000000001:1:0", "ref");
+    sessionStorage.setItem("imsys-draft:0e5453540000000001:1:historic:0", "ref");
     serve({
       "GET /desk.json": credentialMode,
       "GET /api/v1/session": { status: 401, body: { detail: "Sign in." } },
     });
-    desk("#queue");
+    desk("#orders");
     await screen.findByRole("heading", { name: "Employee sign-in" });
     await waitFor(() => expect(sessionStorage.length).toBe(0));
   });
@@ -66,18 +67,18 @@ describe("the desk", () => {
     serve({
       "GET /desk.json": credentialMode,
       "GET /api/v1/session": { body: dispatcher },
-      "GET /api/v1/reads": page([]),
+      "GET /api/v1/orders": page([]),
     });
-    desk("#queue");
-    await screen.findByText("No reads match this view.");
-    await userEvent.type(screen.getByLabelText("Recipient or #read ID"), "not-a-gateway");
-    await userEvent.click(screen.getByRole("button", { name: "Find reads" }));
+    desk("#orders");
+    await screen.findByText("No orders match this view.");
+    await userEvent.type(screen.getByLabelText("Recipient or #order ID"), "not-a-gateway");
+    await userEvent.click(screen.getByRole("button", { name: "Find orders" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Enter an 18-digit gateway recipient or a read ID beginning with #.",
+      "Enter an 18-digit gateway recipient or an order ID beginning with #.",
     );
   });
 
-  it("submits a read with its reference in the body and Idempotency-Key", async () => {
+  it("places an order with its reference in the body and Idempotency-Key", async () => {
     const calls = serve({
       "GET /desk.json": credentialMode,
       "GET /api/v1/session": { body: dispatcher },
@@ -87,16 +88,84 @@ describe("the desk", () => {
           next: null,
         },
       },
-      "POST /api/v1/reads": { status: 201, body: { id: "9" } },
-      "GET /api/v1/reads/9": { status: 404, body: { detail: "gone" } },
+      "POST /api/v1/orders": { status: 201, body: { id: "9" } },
+      "GET /api/v1/orders/9": { status: 404, body: { detail: "gone" } },
     });
     desk("#new");
-    await userEvent.click(await screen.findByRole("button", { name: "Queue read" }));
-    await waitFor(() => expect(window.location.hash).toBe("#job/9"));
+    await userEvent.click(await screen.findByRole("button", { name: "Place order" }));
+    await waitFor(() => expect(window.location.hash).toBe("#order/9"));
     const post = calls.find((c) => c.method === "POST");
-    const body = (await post?.clone().json()) as { client_reference: string; revision: number };
-    expect(body.revision).toBe(3);
+    const body = (await post?.clone().json()) as {
+      client_reference: string;
+      revision: number;
+      kind: string;
+      window_start: number;
+    };
+    expect([body.revision, body.kind, body.window_start]).toEqual([3, "historic", 0]);
     expect(post?.headers.get("Idempotency-Key")).toBe(JSON.stringify(body.client_reference));
     expect(post?.headers.get("Authorization")).toBe("Bearer secret");
+  });
+
+  it("orders an on-demand delivery for the current quarter-hour", async () => {
+    const calls = serve({
+      "GET /desk.json": credentialMode,
+      "GET /api/v1/session": { body: dispatcher },
+      "GET /api/v1/gateways?status=active": {
+        body: {
+          gateways: [{ recipient: "0e5453540000000001", name: "Demo", revision: 3, active: true }],
+          next: null,
+        },
+      },
+      "POST /api/v1/orders": { status: 201, body: { id: "10" } },
+      "GET /api/v1/orders/10": { status: 404, body: { detail: "gone" } },
+    });
+    desk("#new");
+    await userEvent.click(await screen.findByRole("radio", { name: /On-demand delivery/ }));
+    expect(screen.queryByLabelText("First quarter-hour (UTC)")).toBeNull();
+    const before = Math.floor(Date.now() / 900_000) * 900;
+    await userEvent.click(screen.getByRole("button", { name: "Place order" }));
+    await waitFor(() => expect(window.location.hash).toBe("#order/10"));
+    const post = calls.find((c) => c.method === "POST");
+    const body = (await post?.clone().json()) as { kind: string; window_start: number };
+    expect(body.kind).toBe("on_demand");
+    expect(body.window_start % 900).toBe(0);
+    expect(body.window_start).toBeGreaterThanOrEqual(before);
+  });
+
+  it("shows why a gateway refused, and never a meter value", async () => {
+    serve({
+      "GET /desk.json": credentialMode,
+      "GET /api/v1/session": { body: dispatcher },
+      "GET /api/v1/orders/4": {
+        body: {
+          id: "4",
+          state: "failed",
+          kind: "historic",
+          failure: "meter_unavailable",
+          refusal: "TST.1.0",
+          recipient: "0e5453540000000001",
+          pin: "a".repeat(64),
+          window_start: 900,
+          revision: 1,
+          created_by: "ada",
+          created_by_id: "ada",
+          erased: false,
+          can_dispatch: false,
+          callback_available: true,
+          receipts: [],
+          gateway_name: "Demo",
+          current_revision: 1,
+          active: true,
+          attempts: [],
+        },
+      },
+    });
+    desk("#order/4");
+    expect(await screen.findByRole("heading", { name: "Meter unavailable" })).toBeTruthy();
+    expect(screen.getByText("TST.1.0")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Place a new order" }).getAttribute("href")).toBe(
+      "#new?recipient=0e5453540000000001&kind=historic&first=900",
+    );
+    expect(document.body.textContent).not.toMatch(/Wh|Import|Meter records/);
   });
 });

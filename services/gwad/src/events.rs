@@ -2,9 +2,11 @@
 //!
 //! Every event the desk emits is a row in `gwad.outbox`, written in the
 //! transaction that commits the fact it reports. [`envelope`] turns a row into a
-//! CloudEvents 1.0 structured event. It takes `dataschema`, `dataclassification`,
-//! `dataregulation` and `datacategory` from [`CATALOGUE`], so no handler sets
-//! them and an uncatalogued type cannot leave (CE-3, CE-6).
+//! CloudEvents 1.0 structured event through `gwa_events::envelope`, which
+//! takes `dataschema`, `dataclassification`, `dataregulation` and
+//! `datacategory` from [`CATALOGUE`] and requires the partition key and the
+//! actor, so no handler sets or forgets them and an uncatalogued type cannot
+//! leave (CE-3, CE-5, CE-6, CE-10).
 pub(crate) mod config;
 pub(crate) mod delivery;
 pub(crate) mod inbound;
@@ -13,12 +15,15 @@ pub(crate) mod store;
 mod tests;
 
 use crate::Result;
-use gwa_events::{Classification, EventType, GDPR, PersonalData};
-use serde_json::{Map, Value, json};
+use gwa_events::{
+    Classification, EventType, PersonalData,
+    envelope::{self as ce, AuthType, Catalogued},
+};
+use serde_json::Value;
 
 /// The umbrella's role contract for erasure, and its confirmation (N6).
 pub(crate) const ERASURE_SCHEMA: &str = "urn:open-utility-stack:erasure:1";
-pub(crate) const CONFIRMATION_SCHEMA: &str = "urn:open-utility-stack:erasure:1#/$defs/Confirmation";
+pub(crate) const CONFIRMATION_SCHEMA: &str = "urn:open-utility-stack:erasure:1:confirmation";
 /// How the desk names itself in an erasure confirmation.
 pub(crate) const CONSUMER: &str = "imsys";
 
@@ -31,6 +36,21 @@ pub(crate) struct Type {
     pub personal: Option<PersonalData>,
 }
 
+impl Catalogued for Type {
+    fn name(self) -> &'static str {
+        self.name
+    }
+    fn dataschema(self) -> &'static str {
+        self.dataschema
+    }
+    fn classification(self) -> Classification {
+        self.classification
+    }
+    fn personal_data(self) -> Option<PersonalData> {
+        self.personal
+    }
+}
+
 const fn own(kind: EventType) -> Type {
     Type {
         name: kind.as_str(),
@@ -40,9 +60,9 @@ const fn own(kind: EventType) -> Type {
     }
 }
 
-pub(crate) const READ_COMPLETED: Type = own(gwa_events::READ_COMPLETED);
-pub(crate) const READ_FAILED: Type = own(gwa_events::READ_FAILED);
-pub(crate) const READ_SUPERSEDED: Type = own(gwa_events::READ_SUPERSEDED);
+pub(crate) const DELIVERY_ACCEPTED: Type = own(gwa_events::DELIVERY_ACCEPTED);
+pub(crate) const DELIVERY_FAILED: Type = own(gwa_events::DELIVERY_FAILED);
+pub(crate) const DELIVERY_SUPERSEDED: Type = own(gwa_events::DELIVERY_SUPERSEDED);
 /// The desk erased a household and tells its consumers to do the same.
 pub(crate) const ERASED: Type = Type {
     name: "de.imsys.metering-point.erased",
@@ -60,15 +80,50 @@ pub(crate) const CONFIRMED: Type = Type {
 
 /// Every type the desk can emit. `gwad.outbox.type` accepts exactly these.
 pub(crate) const CATALOGUE: [Type; 5] = [
-    READ_COMPLETED,
-    READ_FAILED,
-    READ_SUPERSEDED,
+    DELIVERY_ACCEPTED,
+    DELIVERY_FAILED,
+    DELIVERY_SUPERSEDED,
     ERASED,
     CONFIRMED,
 ];
 
 pub(crate) fn lookup(name: &str) -> Option<Type> {
     CATALOGUE.into_iter().find(|t| t.name == name)
+}
+
+/// Who caused an event (CE-10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Actor {
+    pub authtype: AuthType,
+    pub authid: String,
+}
+
+impl Actor {
+    /// An employee, at the desk or its command line.
+    pub(crate) fn user(employee: impl Into<String>) -> Self {
+        Self {
+            authtype: AuthType::User,
+            authid: employee.into(),
+        }
+    }
+
+    /// A configured sender whose event caused this one.
+    pub(crate) fn service(sender: impl Into<String>) -> Self {
+        Self {
+            authtype: AuthType::ServiceAccount,
+            authid: sender.into(),
+        }
+    }
+
+    pub(crate) fn from_row(authtype: &str, authid: String) -> Result<Self> {
+        let authtype = match authtype {
+            "user" => AuthType::User,
+            "service_account" => AuthType::ServiceAccount,
+            "system" => AuthType::System,
+            _ => return Err("outbox holds an unknown authtype".into()),
+        };
+        Ok(Self { authtype, authid })
+    }
 }
 
 /// An event's attributes and data, as the outbox stores them.
@@ -80,6 +135,7 @@ pub(crate) struct Fact {
     pub subject: Option<String>,
     pub cause: Option<Cause>,
     pub classification: Classification,
+    pub actor: Actor,
     pub data: Value,
 }
 
@@ -92,7 +148,13 @@ pub(crate) struct Cause {
 }
 
 impl Fact {
-    pub(crate) fn new(kind: Type, id: String, partitionkey: String, data: Value) -> Self {
+    pub(crate) fn new(
+        kind: Type,
+        id: String,
+        partitionkey: String,
+        actor: Actor,
+        data: Value,
+    ) -> Self {
         Self {
             id,
             kind,
@@ -100,6 +162,7 @@ impl Fact {
             subject: None,
             cause: None,
             classification: kind.classification,
+            actor,
             data,
         }
     }
@@ -114,40 +177,31 @@ pub(crate) struct Stored {
 }
 
 /// Assemble the structured CloudEvent for a stored row.
-pub(crate) fn envelope(source: &str, row: &Stored) -> Value {
+pub(crate) fn envelope(source: &str, row: &Stored) -> Result<Value> {
     let fact = &row.fact;
-    let mut event = Map::new();
-    let mut put = |key: &str, value: Value| {
-        event.insert(key.to_owned(), value);
-    };
-    put("specversion", json!("1.0"));
-    put("id", json!(fact.id));
-    put("source", json!(source));
-    put("type", json!(fact.kind.name));
-    put("dataschema", json!(fact.kind.dataschema));
-    put("datacontenttype", json!("application/json"));
-    put("time", json!(row.time));
-    put("partitionkey", json!(fact.partitionkey));
-    put(
-        "dataclassification",
-        json!(fact.classification.max(fact.kind.classification).as_str()),
-    );
-    if let Some(category) = fact.kind.personal {
-        put("dataregulation", json!(GDPR));
-        put("datacategory", json!(category.as_str()));
-    }
-    if let Some(subject) = &fact.subject {
-        put("subject", json!(subject));
-    }
-    if let Some(cause) = &fact.cause {
-        put("causationid", json!(cause.id));
-        put("correlationid", json!(cause.correlationid));
-        if let Some(trace) = &cause.traceparent {
-            put("traceparent", json!(trace));
-        }
-    }
-    put("data", fact.data.clone());
-    Value::Object(event)
+    let event = ce::build(
+        fact.kind,
+        &ce::Envelope {
+            id: &fact.id,
+            source,
+            time: &row.time,
+            partitionkey: &fact.partitionkey,
+            actor: ce::Actor {
+                authtype: fact.actor.authtype,
+                authid: &fact.actor.authid,
+            },
+            subject: fact.subject.as_deref(),
+            cause: fact.cause.as_ref().map(|c| ce::Cause {
+                causationid: &c.id,
+                correlationid: &c.correlationid,
+                traceparent: c.traceparent.as_deref(),
+            }),
+            classification: Some(fact.classification.max(fact.kind.classification)),
+        },
+        &fact.data,
+    )
+    .map_err(|refusal| format!("event {} cannot be sent: {refusal}", fact.id))?;
+    Ok(serde_json::from_slice(&ce::to_vec(&event))?)
 }
 
 /// RFC 3339 in UTC with a `Z` offset (CE-12).
@@ -155,22 +209,6 @@ pub(crate) fn instant(unix: i64) -> Result<String> {
     let at = time::OffsetDateTime::from_unix_timestamp(unix)
         .map_err(|_| "instant cannot be represented in RFC 3339")?;
     Ok(at.format(&time::format_description::well_known::Rfc3339)?)
-}
-
-/// `coefficient × 10^scale` as an exact decimal string, never rounded.
-pub(crate) fn decimal(coefficient: i128, scale: i8) -> String {
-    let sign = if coefficient < 0 { "-" } else { "" };
-    let digits = coefficient.unsigned_abs().to_string();
-    match usize::try_from(-i32::from(scale)) {
-        Err(_) if coefficient == 0 => "0".into(),
-        Err(_) => format!("{sign}{digits}{}", "0".repeat(scale.unsigned_abs().into())),
-        Ok(0) => format!("{sign}{digits}"),
-        Ok(places) if digits.len() > places => {
-            let (whole, fraction) = digits.split_at(digits.len() - places);
-            format!("{sign}{whole}.{fraction}")
-        }
-        Ok(places) => format!("{sign}0.{}{digits}", "0".repeat(places - digits.len())),
-    }
 }
 
 /// Lowercase hex of a gateway recipient, as events name it.

@@ -52,7 +52,7 @@ export function SignIn() {
   const organization = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     run(async () => {
-      const destination = failed ? "#queue" : window.location.hash || "#queue";
+      const destination = failed ? "#orders" : window.location.hash || "#orders";
       const begin = (target: string) =>
         fetch("/auth/login", {
           method: "POST",
@@ -61,8 +61,8 @@ export function SignIn() {
           body: new URLSearchParams({ return_to: target }),
         });
       let response = await begin(destination);
-      // An expired session on a transient form or an obsolete bookmark returns to the queue.
-      if (response.status === 400 && destination !== "#queue") response = await begin("#queue");
+      // An expired session on a transient form or an obsolete bookmark returns to the orders.
+      if (response.status === 400 && destination !== "#orders") response = await begin("#orders");
       if (!response.ok)
         throw Error(
           response.status === 429
@@ -89,7 +89,7 @@ export function SignIn() {
         {heading}
       </Title>
       {denied ? (
-        <a className="font-semibold" href="#queue">
+        <a className="font-semibold" href="#orders">
           Return to sign-in
         </a>
       ) : (

@@ -4,8 +4,9 @@ use crate::store::{
     Store,
     inventory::{Intent, Preview, Receipt, Route},
 };
-use gwa_core::{CommissionedGateway, parse_recipient};
 use serde::{Deserialize, de::DeserializeOwned};
+use smgw_wan::gwa::CommissionedGateway;
+use smgw_wan::parse_recipient;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,

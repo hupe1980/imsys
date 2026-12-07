@@ -1,6 +1,6 @@
 # smgw-cls
 
-A Rust library and loopback simulator for a Controllable Local System (CLS) communicating through a smart meter gateway. Drive a connection with a caller-supplied clock or read an IEC 61850 measurement over mutual TLS.
+`smgw-cls` connects a Controllable Local System (CLS) through a smart meter gateway: a sans-I/O session engine, IEC 61850 and EEBUS controls, CLS.EEDI over MQTT 5, Module 3 tariffs and a loopback simulator. Drive a connection with a caller-supplied clock or read an IEC 61850 measurement over mutual TLS.
 
 [Project site](https://hupe1980.github.io/imsys/) · [Developer guide](https://hupe1980.github.io/imsys/guide/) · [Published crate](https://crates.io/crates/smgw-cls) · [Changelog](https://github.com/hupe1980/imsys/blob/main/CHANGELOG.md)
 
@@ -33,6 +33,7 @@ Use the same fixture for the `mms_tariff` example with `simulator,fsch-tariff`. 
 | `simulator` | Runtime and the read-only IEC 61850 example |
 | `fnn-bridge` | Map IEC controls to EEBUS limits or logical relays, and serve power measurements or contact feedback over MMS |
 | `fsch-tariff` | Import fixed-start FSCH schedules over blocking or async MMS, check the provider’s clock quality and map prices to tariff levels |
+| `zaehlzeit` | Expand a grid operator’s Module 3 Zählzeitdefinition, in Berlin local time with holidays and daylight-saving changes, into UTC tariff windows |
 
 Run `just bridge` to exercise the controls and independent feedback. The guide covers TLS setup, commissioning and tariff schedules. [Loopback simulator](https://hupe1980.github.io/imsys/guide/cls/) · [EEBUS and relay controls](https://hupe1980.github.io/imsys/guide/controls/)
 
@@ -54,4 +55,4 @@ assert_eq!(session.cancel(), Some(Action::Close { generation }));
 
 Arm a timer for `Session::deadline()`, call `tick(now)` when it expires, and execute each returned action. The generation identifies the attempt so a late callback cannot activate a newer connection.
 
-Licensed under MIT OR Apache-2.0.
+MSRV 1.90. Licensed under MIT OR Apache-2.0.

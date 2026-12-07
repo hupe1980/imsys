@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+Abfrage des Zustandes eines Firmware-Updates
+
+GET /smgw/cosem/ldevs/emfc00012345678.sm/objects/01005e3180a1
+GET /smgw/cosem/ldevs/<SMGW-ID>.sm/objects/01005e3180a1
+
+Es ist kein Update-Prozess aktiv.
+-->
+<fwu:object class_id="32782" class_version="1"
+            id="01005e3180a1.emfc0a12345678.sm"
+            xmlns:fwu="urn:k461-dke-de:fw_update-1"
+            xmlns:xs="http://www.w3.org/2001/XMLSchema"
+            xmlns:cox="urn:k461-dke-de:extension-1">
+    <fwu:attributes>
+        <!-- im logical_name wird die Instannz der IC FW Update beschrieben -->
+        <cox:logical_name>01005e3180a1.emfc0a12345678.sm</cox:logical_name>
+        <!-- ReadOnly Element beim Auslesen vorhanden -->
+        <fwu:update_status>idle</fwu:update_status>
+        <!-- letztes URI des Updates -->
+        <fwu:firmware_uri>/URI-beim-GWA/firmware.datei</fwu:firmware_uri>
+    </fwu:attributes>
+</fwu:object>

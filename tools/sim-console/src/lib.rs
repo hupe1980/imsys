@@ -294,13 +294,13 @@ mod tests {
     async fn problems_are_rfc_9457_documents() {
         let response = problem(StatusCode::CONFLICT, "Refresh this read.")
             .retry_after(1)
-            .location("/api/v1/reads/7")
+            .location("/api/v1/orders/7")
             .into_response();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let headers = response.headers();
         assert_eq!(headers[header::CONTENT_TYPE], "application/problem+json");
         assert_eq!(headers[header::RETRY_AFTER], "1");
-        assert_eq!(headers[header::LOCATION], "/api/v1/reads/7");
+        assert_eq!(headers[header::LOCATION], "/api/v1/orders/7");
         let body = axum::body::to_bytes(response.into_body(), 1024)
             .await
             .unwrap();

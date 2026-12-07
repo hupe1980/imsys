@@ -1,6 +1,6 @@
-//! Receipt execution under the same physical recipient lock as one-shot reads and rollover.
+//! Receipt execution under the same physical recipient lock as one-shot orders and rollover.
 use super::{Result, Store, Worker, access};
-use gwa_core::{ProfileWindow, ReadOutcome};
+use smgw_wan::transport::Answer;
 use sqlx::{Connection, PgConnection, Postgres, Row, Transaction};
 use std::{io, time::Duration};
 
@@ -9,7 +9,6 @@ pub(crate) struct Candidate {
     pub number: i32,
     pub gateway: i64,
     pub due: String,
-    window: ProfileWindow,
 }
 
 impl Store {
@@ -21,7 +20,7 @@ impl Store {
     ) -> Result<Vec<Candidate>> {
         let (time, job, number) = cursor.unwrap_or(("-infinity", 0, 0));
         let rows = sqlx::query(
-            "SELECT d.job_id,d.number,j.gateway_id,j.first_utc,d.next_eligible_at::text AS due
+            "SELECT d.job_id,d.number,j.gateway_id,d.next_eligible_at::text AS due
             FROM gwad.dispatch_receipts d JOIN gwad.jobs j ON j.id=d.job_id
             WHERE d.state IN ('queued','running','retry_wait') AND d.next_eligible_at <= statement_timestamp()
             AND (d.next_eligible_at,d.job_id,d.number)>($1::text::timestamptz,$2,$3)
@@ -45,7 +44,6 @@ impl Store {
                     number: row.try_get("number")?,
                     gateway: row.try_get("gateway_id")?,
                     due: row.try_get("due")?,
-                    window: ProfileWindow::new(row.try_get("first_utc")?)?,
                 })
             })
             .collect()
@@ -63,7 +61,6 @@ impl Store {
             store: self,
             id: candidate.job,
             gateway_id: candidate.gateway,
-            window: candidate.window,
             attempt: None,
             receipt: Some(candidate.number),
         }
@@ -106,8 +103,8 @@ impl Worker {
 
     pub(crate) async fn guard_exchange(
         &mut self,
-        exchange: impl Future<Output = io::Result<ReadOutcome>>,
-    ) -> Result<io::Result<ReadOutcome>> {
+        exchange: impl Future<Output = io::Result<Answer>>,
+    ) -> Result<io::Result<Answer>> {
         tokio::pin!(exchange);
         loop {
             tokio::select! {
@@ -148,7 +145,7 @@ impl Worker {
         let attempts: i32 = row.try_get("attempts")?;
         let reason = match row.try_get::<&str, _>("job_state")? {
             "superseded" => Some(("closed", "superseded")),
-            "succeeded" | "meter_unavailable" => Some(("closed", "external_completion")),
+            "accepted" | "failed" => Some(("closed", "external_completion")),
             _ if row.try_get("expired")? => Some(("stopped", "expired")),
             _ if attempts >= 3 => Some(("stopped", "attempts_exhausted")),
             _ if !grant => Some(("stopped", "authority_changed")),

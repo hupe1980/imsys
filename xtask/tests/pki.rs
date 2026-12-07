@@ -44,7 +44,7 @@ fn generated_roles_verify_only_in_their_own_domain_and_window() -> xtask::Result
     let out = tmp.path().join("target/test-pki");
     assert!(cli().current_dir(tmp.path()).output()?.status.success());
     let manifest = fs::read_to_string(out.join("manifest.tsv"))?;
-    assert_eq!(manifest.lines().count(), 7);
+    assert_eq!(manifest.lines().count(), 9);
     let wakeup = PKey::private_key_from_pem(&fs::read(out.join("management/gwa/wakeup.key.pem"))?)?;
     let trusted =
         PKey::public_key_from_pem(&fs::read(out.join("management/smgw/wakeup.pub.pem"))?)?;
@@ -58,6 +58,10 @@ fn generated_roles_verify_only_in_their_own_domain_and_window() -> xtask::Result
             "management/smgw",
             "management/gwa",
             "management/gwa/wakeup.key.pem",
+            "delivery/smgw",
+            "delivery/emt",
+            "delivery/smgw/sig.key.pem",
+            "delivery/emt/enc.key.pem",
         ] {
             assert_eq!(
                 fs::metadata(out.join(path))?.permissions().mode() & 0o077,
@@ -73,7 +77,7 @@ fn generated_roles_verify_only_in_their_own_domain_and_window() -> xtask::Result
         };
         let epoch = epoch.parse()?;
         let dir = out.join(leg);
-        let (keyfile, chainfile) = if leg == "management" {
+        let (keyfile, chainfile) = if matches!(leg, "management" | "delivery") {
             (
                 dir.join(role).join("tls.key.pem"),
                 dir.join(role).join("tls.chain.pem"),
@@ -125,6 +129,26 @@ fn generated_roles_verify_only_in_their_own_domain_and_window() -> xtask::Result
             assert_eq!(fs::metadata(keyfile)?.permissions().mode() & 0o077, 0);
         }
     }
+    // Each side of INFO-REPORT holds its own content key and only the other's certificate.
+    let delivery = out.join("delivery");
+    let sig = X509::from_pem(&fs::read(delivery.join("smgw/sig.pem"))?)?;
+    let enc = X509::from_pem(&fs::read(delivery.join("emt/enc.pem"))?)?;
+    assert_eq!(
+        sig.to_der()?,
+        X509::from_pem(&fs::read(delivery.join("emt/gateway.sig.pem"))?)?.to_der()?
+    );
+    assert_eq!(
+        enc.to_der()?,
+        X509::from_pem(&fs::read(delivery.join("smgw/emt.enc.pem"))?)?.to_der()?
+    );
+    let sig_key = PKey::private_key_from_pem(&fs::read(delivery.join("smgw/sig.key.pem"))?)?;
+    let enc_key = PKey::private_key_from_pem(&fs::read(delivery.join("emt/enc.key.pem"))?)?;
+    assert!(sig.public_key()?.public_eq(&sig_key));
+    assert!(enc.public_key()?.public_eq(&enc_key));
+    assert!(!delivery.join("emt/sig.key.pem").exists());
+    assert!(!delivery.join("smgw/enc.key.pem").exists());
+    assert!(!delivery.join("smgw/../gwa").exists());
+    assert!(!out.join("management/gwa/enc.key.pem").exists());
     Ok(())
 }
 

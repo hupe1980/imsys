@@ -67,7 +67,13 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
     let mut desk = Store::connect(url).await?.acting_as(&person);
     assert!(desk.get(away.id).await.is_err());
     let before = desk
-        .submit("morning", home.recipient, Some(home.revision), home.window)
+        .submit(
+            "morning",
+            home.recipient,
+            Some(home.revision),
+            Kind::Historic,
+            home.window,
+        )
         .await?;
     assert_eq!(before.created_by, "Shift lead");
     assert_eq!(before.created_by_id, principal);
@@ -81,8 +87,14 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
     assert_eq!(approved.employee_id, principal);
     assert_eq!(approved.employee, "Shift lead");
     assert_eq!(
-        desk.submit("morning", home.recipient, Some(home.revision), home.window)
-            .await?,
+        desk.submit(
+            "morning",
+            home.recipient,
+            Some(home.revision),
+            Kind::Historic,
+            home.window
+        )
+        .await?,
         before
     );
     admin.logout(&one).await?;
@@ -118,7 +130,9 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
     let mut worker = owner.receipt_worker(&candidate);
     assert_eq!(worker.claim(true, 200).await?, Some(200));
     worker
-        .finish(gwa_core::ReadOutcome::MeterUnavailable)
+        .finish(smgw_wan::transport::Answer::Refused(
+            Refusal::meter_unavailable(),
+        ))
         .await?;
     worker.store.db.close().await?;
     let attempts = desk.attempts(before.id).await?;
@@ -129,6 +143,7 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
             "next-shift",
             home.recipient,
             Some(home.revision),
+            Kind::Historic,
             home.window,
         )
         .await?;
@@ -150,7 +165,13 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
     let (recipient, revision, window) = (home.recipient, home.revision, home.window);
     let submit = tokio::spawn(async move {
         writer
-            .submit("racing-disable", recipient, Some(revision), window)
+            .submit(
+                "racing-disable",
+                recipient,
+                Some(revision),
+                Kind::Historic,
+                window,
+            )
             .await
     });
     wait_until_blocked(&mut admin, writer_pid).await?;
@@ -176,7 +197,13 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
     let mut denied = Store::connect(url).await?.acting_as(&other_session);
     assert!(
         denied
-            .submit("after-disable", recipient, Some(revision), window)
+            .submit(
+                "after-disable",
+                recipient,
+                Some(revision),
+                Kind::Historic,
+                window
+            )
             .await
             .is_err()
     );
@@ -263,7 +290,7 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
         .unwrap();
     let mut new_person = Store::connect(url).await?.acting_as(&person);
     let new_job = new_person
-        .submit("morning", recipient, Some(revision), window)
+        .submit("morning", recipient, Some(revision), Kind::Historic, window)
         .await?;
     assert_ne!(new_job.id, before.id);
     assert_eq!(new_job.created_by_id, namesake);
@@ -297,7 +324,7 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
     let login = LoginAttempt {
         nonce: key.into(),
         verifier: "v".repeat(48),
-        destination: "#queue".into(),
+        destination: "#orders".into(),
     };
     assert!(admin.save_login(key, "browser", &login).await?);
     assert!(admin.take_login(key, "other-browser").await?.is_none());
@@ -311,7 +338,7 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
         .await?;
     assert!(admin.take_login(key, "browser").await?.is_none());
     sqlx::query("INSERT INTO gwad.login_attempts(state_digest,binding_digest,nonce,verifier,destination)
-        SELECT sha256(convert_to($1||i::text,'UTF8')),sha256(int4send(i)),$1,repeat('v',48),'#queue' FROM generate_series(1,1023) i")
+        SELECT sha256(convert_to($1||i::text,'UTF8')),sha256(int4send(i)),$1,repeat('v',48),'#orders' FROM generate_series(1,1023) i")
         .bind(key).execute(&mut admin.db).await?;
     assert!(admin.save_login(key, "browser", &login).await?);
     assert!(!admin.save_login(&auth("full"), "browser", &login).await?);

@@ -29,7 +29,7 @@ fi
 
 # rustdoc can leave pages for removed modules in its output directory.
 cargo clean --doc --target-dir target/site-build
-cargo doc --locked -p mme -p smgw -p gwa-core -p smgw-core -p smgw-sec -p smgw-lmn -p smgw-cls --all-features --no-deps --target-dir target/site-build
+cargo doc --locked -p mme -p smgw -p smgw-wan -p smgw-core -p smgw-sec -p smgw-lmn -p smgw-cls --all-features --no-deps --target-dir target/site-build
 if [ "$#" -gt 0 ]; then
     preview=$(mktemp -d "$root/target/site-preview.XXXXXXXX")
     trap 'rm -rf "$preview"' EXIT

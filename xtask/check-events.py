@@ -8,8 +8,8 @@
     uv run xtask/check-events.py captured.json   # also a JSON array of received events
 
 Every schema under schemas/events/v1 must be valid draft 2020-12,
-closed (`additionalProperties: false` on every object), and carry its own URL as
-`$id`. Every example must be a complete CloudEvent with the stack's attributes,
+closed (`additionalProperties: false` on every object), carry its own URL as
+`$id`, and have no property that could carry a reading. Every example must be a complete CloudEvent with the stack's attributes,
 and its `data` must validate against its `dataschema`; an extra or a missing
 property must be refused. The erasure examples are checked against the
 umbrella's `erasure@1` profile when ../open-utility-stack (or $OUS_CONTRACTS)
@@ -32,7 +32,7 @@ BASE = "https://hupe1980.github.io/imsys/contracts/events/v1/"
 # The umbrella's contracts checkout; set OUS_CONTRACTS to point elsewhere.
 UMBRELLA = Path(os.environ.get("OUS_CONTRACTS", ROOT.parent / "open-utility-stack/contracts")) / "check.py"
 # The umbrella's check.py takes a `dataschema` URN as it stands.
-ERASURE = {"urn:open-utility-stack:erasure:1", "urn:open-utility-stack:erasure:1#/$defs/Confirmation"}
+ERASURE = {"urn:open-utility-stack:erasure:1", "urn:open-utility-stack:erasure:1:confirmation"}
 INSTANT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$")
 failures = []
 
@@ -63,26 +63,24 @@ for path in sorted(DIR.glob("*.json")):
     schemas[schema["$id"]] = Draft202012Validator(schema, format_checker=FormatChecker())
 
 
-def decimal(coefficient, scale):
-    """`coefficient × 10^scale` written as gwad writes a reading, never rounded."""
-    sign, digits = ("-" if coefficient < 0 else ""), str(abs(coefficient))
-    if coefficient == 0 and scale >= 0:
-        return "0"
-    if scale >= 0:
-        return sign + digits + "0" * scale
-    places = -scale
-    if len(digits) > places:
-        return f"{sign}{digits[:-places]}.{digits[-places:]}"
-    return f"{sign}0.{'0' * (places - len(digits))}{digits}"
+# The administrator never carries a reading (TR-03109-1 v2.0 §2.2.3, constitution P7).
+VALUES = {"readings", "records", "value", "coefficient", "scale", "measured"}
 
 
-# The store keeps any 128-bit coefficient at any 8-bit scale; the schema must take them all.
-value = json.loads((DIR / "de.imsys.gateway.read.completed.json").read_text())
-value = value["properties"]["readings"]["items"]["properties"]["value"]
-for coefficient in (-(2**127), 2**127 - 1, 0, -5):
-    for scale in (-128, -1, 0, 127):
-        if not Draft202012Validator(value).is_valid(decimal(coefficient, scale)):
-            fail(f"reading {coefficient}e{scale} does not fit the read.completed value schema")
+def valueless(node, name, path="$"):
+    if isinstance(node, dict):
+        for key in VALUES & set(node.get("properties", {})):
+            fail(f"{name}: {path}.{key} would carry a reading")
+        for key, child in node.items():
+            valueless(child, name, f"{path}.{key}")
+    elif isinstance(node, list):
+        for i, child in enumerate(node):
+            valueless(child, name, f"{path}[{i}]")
+
+
+for path in sorted(DIR.glob("*.json")):
+    valueless(json.loads(path.read_text()), path.name)
+
 
 def check(event, name, example):
     for key in ["specversion", "id", "source", "type", "dataschema", "time", "partitionkey", "dataclassification", "data"]:

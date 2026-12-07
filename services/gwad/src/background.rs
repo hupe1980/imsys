@@ -1,9 +1,9 @@
-//! Bounded execution of operator-approved reads on the process's commissioned callbacks.
+//! Bounded execution of operator-approved orders on the process's commissioned callbacks.
 use super::{
     Result, commissioned,
     store::{Candidate, Store, Worker},
 };
-use gwa_core::CallbackListener;
+use smgw_wan::gwa::CallbackListener;
 use std::{
     collections::{BTreeMap, HashMap},
     io,
@@ -69,14 +69,10 @@ async fn execute(mut worker: Worker, listeners: Listeners) -> Result<()> {
         return Ok(());
     };
     let (route, gateway) = target.ok_or("receipt reserved without a commissioned target")?;
-    let read = gateway.read_shared(
-        &listeners[&route.callback],
-        route.wakeup,
-        timestamp,
-        job.window,
-    );
-    match worker.guard_exchange(read).await? {
-        Ok(outcome) => worker.finish(outcome).await,
+    let order = job.kind.order(job.window)?;
+    let exchange = gateway.order(&listeners[&route.callback], route.wakeup, timestamp, &order);
+    match worker.guard_exchange(exchange).await? {
+        Ok(answer) => worker.finish(answer).await,
         Err(_) => worker.transient_failure().await,
     }
 }

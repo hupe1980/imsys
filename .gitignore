@@ -42,3 +42,6 @@ rustc-ice-*.txt
 __pycache__/
 /web/desk/node_modules/
 /web/desk/dist/
+
+# cargo-cyclonedx output; the release writes its own
+*.cdx.json

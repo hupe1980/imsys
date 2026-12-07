@@ -5,3 +5,6 @@ pub mod tariff;
 
 #[cfg(feature = "fsch-tariff")]
 pub mod fsch;
+
+#[cfg(feature = "zaehlzeit")]
+pub mod zaehlzeit;

@@ -9,6 +9,8 @@ pub struct Operator {
     pub writable: bool,
     pub label: String,
     pub has_scope: bool,
+    /// A platform's account: it may place orders and read, never decide.
+    pub account: bool,
     digest: Vec<u8>,
 }
 
@@ -40,10 +42,11 @@ impl Store {
     }
     pub async fn revoke(&mut self, employee: &str) -> Result<()> {
         // A local revoke that overlaps promotion must recheck the binding after
-        // waiting for its new owner. Only a still-local principal can be revoked here.
+        // waiting for its new owner. Only a still-local principal can be revoked
+        // here; accounts are revoked with `gwad account revoke`.
         sqlx::query(
             "WITH local AS MATERIALIZED (
-                SELECT employee FROM gwad.principals WHERE employee=$1 AND issuer IS NULL FOR UPDATE
+                SELECT employee FROM gwad.principals WHERE employee=$1 AND issuer IS NULL AND kind='employee' FOR UPDATE
              ) DELETE FROM gwad.operators o USING local WHERE o.employee=local.employee",
         )
         .bind(employee)
@@ -100,7 +103,7 @@ async fn authenticate(
     issuer: Option<&str>,
 ) -> Result<Option<Operator>> {
     let digest = Sha256::digest(secret.as_bytes()).to_vec();
-    let row = sqlx::query("SELECT o.employee,p.label,o.writable,
+    let row = sqlx::query("SELECT o.employee,p.label,o.writable,p.kind='service_account' AS account,
         o.all_gateways OR EXISTS(SELECT FROM gwad.assignments a WHERE a.employee=o.employee) AS has_scope
         FROM gwad.credentials c JOIN gwad.operators o USING(employee) JOIN gwad.principals p USING(employee)
         WHERE c.digest=$1 AND c.workforce=($2::text IS NOT NULL) AND p.issuer IS NOT DISTINCT FROM $2 AND c.expires_at>clock_timestamp() AND o.expires_at>clock_timestamp()")
@@ -111,6 +114,7 @@ async fn authenticate(
             label: row.try_get("label")?,
             writable: row.try_get("writable")?,
             has_scope: row.try_get("has_scope")?,
+            account: row.try_get("account")?,
             digest,
         })
     })
@@ -129,7 +133,7 @@ pub(super) async fn lock_grant(db: &mut PgConnection, digest: &[u8]) -> Result<O
     .fetch_optional(&mut *db)
     .await?;
     Ok(sqlx::query(
-        "SELECT o.employee,o.writable,o.issuance_id,p.label FROM gwad.operators o
+        "SELECT o.employee,o.writable,o.issuance_id,p.label,p.kind='employee' AS person FROM gwad.operators o
         JOIN gwad.credentials c USING(employee) JOIN gwad.principals p USING(employee)
         WHERE c.digest=$1 AND c.expires_at>clock_timestamp() AND o.expires_at>clock_timestamp()
         FOR SHARE OF o,c",
@@ -155,6 +159,7 @@ pub(super) async fn authorize_issuance(
         .await?;
     Ok(sqlx::query(
         "SELECT FROM gwad.operators o JOIN gwad.gateways g ON g.id=$3
+         JOIN gwad.principals p ON p.employee=o.employee AND p.kind='employee'
          WHERE o.employee=$1 AND o.issuance_id=$2 AND o.writable AND o.expires_at>clock_timestamp()
          AND (o.all_gateways OR EXISTS(SELECT FROM gwad.assignments a
              WHERE a.employee=o.employee AND a.recipient=g.recipient)) FOR SHARE OF o",
@@ -168,10 +173,12 @@ pub(super) async fn authorize_issuance(
 }
 
 /// Order each mutation against revocation/rotation without keeping a grant locked during network I/O.
+/// A decision (dispatch, supersede) needs a person; an account may only place orders.
 pub(super) async fn authorize_write(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     credential: Option<&[u8]>,
     gateway: i64,
+    decision: bool,
 ) -> Result<String> {
     let Some(digest) = credential else {
         return Ok("local-cli".into());
@@ -189,6 +196,9 @@ pub(super) async fn authorize_write(
     .await?;
     if !visible || !grant.try_get::<bool, _>("writable")? {
         return Err("unknown gateway recipient".into());
+    }
+    if decision && !grant.try_get::<bool, _>("person")? {
+        return Err("dispatch and supersede stay with people".into());
     }
     Ok(grant.try_get("label")?)
 }

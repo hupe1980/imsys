@@ -8,7 +8,7 @@ fn positive(s: &str) -> bool {
         && s.parse::<i64>().is_ok_and(|n| n > 0)
 }
 fn recipient(s: &str) -> bool {
-    !s.bytes().any(|c| c.is_ascii_uppercase()) && gwa_core::parse_recipient(s).is_ok()
+    !s.bytes().any(|c| c.is_ascii_uppercase()) && smgw_wan::parse_recipient(s).is_ok()
 }
 
 pub(super) fn parse(value: &str) -> Option<String> {
@@ -22,9 +22,9 @@ fn parse_route(value: &str, depth: usize) -> Option<String> {
     let (path, query) = value.split_once('?').unwrap_or((value, ""));
     let parts = path.split('/').collect::<Vec<_>>();
     let directory = match parts.as_slice() {
-        ["queue"] => false,
-        ["job", id] if positive(id) => false,
-        ["job", id, "dispatches", number]
+        ["orders"] => false,
+        ["order", id] if positive(id) => false,
+        ["order", id, "dispatches", number]
             if positive(id) && positive(number) && number.parse::<i32>().is_ok() =>
         {
             false
@@ -56,7 +56,7 @@ fn parse_route(value: &str, depth: usize) -> Option<String> {
             }
             "state" if !directory => matches!(
                 value.as_ref(),
-                "pending" | "succeeded" | "meter_unavailable" | "superseded"
+                "pending" | "accepted" | "failed" | "superseded"
             ),
             "dispatch_state" if !directory => matches!(
                 value.as_ref(),
@@ -91,8 +91,8 @@ mod tests {
     #[test]
     fn restores_recognized_bookmarks() {
         for path in [
-            "#queue?dispatch_state=stopped&before=22",
-            "#job/1/dispatches/2",
+            "#orders?dispatch_state=stopped&before=22",
+            "#order/1/dispatches/2",
             "#routes?search=Nord+West",
             "#gateway/0e5453540000000001",
         ] {
@@ -101,12 +101,14 @@ mod tests {
         for path in [
             "https://example.org",
             "#//example.org",
-            "#queue?state=pending&state=other",
-            "#job/0",
-            "#job/1/dispatches/-1",
-            "#queue?after=4%0D%0A",
+            "#orders?state=pending&state=other",
+            "#order/0",
+            "#order/1/dispatches/-1",
+            "#orders?after=4%0D%0A",
+            "#queue",
+            "#job/1",
             "#routes?return=https://example.org",
-            "#queue?from=//external",
+            "#orders?from=//external",
         ] {
             assert!(parse(path).is_none());
         }

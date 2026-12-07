@@ -1,6 +1,6 @@
 {
   "name": "gwa-desk",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "The GWA desk: queue, dispatch and investigate gateway reads. Served by `gwad ui --desk web/desk/dist`.",
   "type": "module",
@@ -18,26 +18,26 @@
     "check": "node scripts/gen-api.mjs --check && tsc --noEmit && biome ci . && vitest run && vite build --logLevel warn"
   },
   "dependencies": {
-    "@tanstack/react-query": "5.108.4",
+    "@tanstack/react-query": "5.108.6",
     "openapi-fetch": "0.17.0",
     "react": "19.3.1",
-    "react-aria-components": "1.22.1",
+    "react-aria-components": "1.23.0",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.10",
     "@tailwindcss/vite": "4.3.5",
     "@testing-library/react": "16.3.3",
-    "@testing-library/user-event": "14.6.13",
-    "@types/node": "26.6.6",
+    "@testing-library/user-event": "14.6.14",
+    "@types/node": "26.6.11",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "jsdom": "31.0.1",
     "openapi-typescript": "7.13.0",
     "tailwindcss": "4.3.5",
     "typescript": "5.9.3",
-    "vite": "8.4.0",
+    "vite": "8.4.1",
     "vitest": "5.1.2"
   }
 }

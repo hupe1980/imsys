@@ -25,13 +25,26 @@ def check_meter_role(name):
         raise RuntimeError(f"{name} has unexpected meter dependencies:\n{tree}")
 
 
+def check_emt_role():
+    """The EMT stand-in links neither the administrator nor a meter stack (P7)."""
+    tree = subprocess.check_output(
+        ["cargo", "tree", "--locked", "-p", "emt-sim", "--edges", "normal,build",
+         "--prefix", "none", "--format", "{p}"], text=True, cwd=ROOT)
+    packages = {row.split()[0] for row in tree.splitlines()}
+    foreign = {"gwad", "gwa-service", "smgw", "smgw-lmn", "dlms-cosem-kit", "mme"} & packages
+    if foreign:
+        raise RuntimeError(f"emt-sim links {sorted(foreign)}")
+
+
 def build():
     executables = {}
-    for name in ("mme-sim", "smgw-sim", "gwad", "xtask"):
+    for name in ("mme-sim", "smgw-sim", "emt-sim", "gwad", "xtask"):
         # Cargo unifies features for packages built together. Exercise each service
         # with exactly the dependencies an operator gets when building it alone.
         if name in ("mme-sim", "smgw-sim"):
             check_meter_role(name)
+        if name == "emt-sim":
+            check_emt_role()
         command = ["cargo", "build", "--locked", "-p", name, "--bin", name,
                    "--message-format=json-render-diagnostics"]
         for line in subprocess.check_output(command, text=True, cwd=ROOT).splitlines():

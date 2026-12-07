@@ -36,7 +36,7 @@ fmt:
     cargo fmt --all
     cd web/desk && npm run format
 
-# Check formatting, embedded library configurations, lints, contracts, dependencies and the desk.
+# Check formatting, embedded library configurations, lints, contracts, pinned actions, dependencies and the desk.
 lint:
     cargo fmt --all -- --check
     cargo check --locked -p mme -p smgw-core -p smgw-sec -p smgw --no-default-features
@@ -44,6 +44,7 @@ lint:
     cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
     uv run xtask/check-events.py
     uv run xtask/check-openapi.py
+    python3 xtask/check-workflows.py
     cargo deny check
     just desk-check
 
@@ -58,6 +59,7 @@ test:
     cargo test --locked --workspace --all-features --doc
     python3 xtask/check-wakeup-replay.py
     python3 xtask/check-services.py
+    python3 xtask/check-restore.py
 
 # Run the examples CI runs.
 examples:
@@ -70,6 +72,7 @@ examples:
     just mms
     just wakeup
     cargo run --locked -q -p smgw-cls --no-default-features --example relay_tariff
+    cargo run --locked -q -p gwa-events --features envelope --example envelope
 
 # Everything CI runs that needs no system package beyond `just doctor`'s.
 ci: lint test examples site

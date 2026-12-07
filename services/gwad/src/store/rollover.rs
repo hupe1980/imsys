@@ -46,7 +46,7 @@ pub(super) async fn replace_pending(
         .fetch_optional(&mut **tx)
         .await?
         .ok_or("unknown GWA job ID")?;
-    let label = super::access::authorize_write(tx, credential, gateway).await?;
+    let label = super::access::authorize_write(tx, credential, gateway, true).await?;
     let original = sqlx::query(
         "SELECT state, revision, successor_id, rollover_reason
          FROM gwad.jobs WHERE id = $1 FOR UPDATE",
@@ -69,9 +69,9 @@ pub(super) async fn replace_pending(
                 return Err("another GWA worker is active for this recipient".into());
             }
             let child: i64 = sqlx::query_scalar(
-                "INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,first_utc,created_by,created_label,
+                "INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,kind,first_utc,created_by,created_label,
                                         client_reference,metering_point,erased_at)
-                 SELECT g.id,r.revision,r.peer_pin,j.first_utc,$3,$4,j.client_reference,j.metering_point,j.erased_at
+                 SELECT g.id,r.revision,r.peer_pin,j.kind,j.first_utc,$3,$4,j.client_reference,j.metering_point,j.erased_at
                  FROM gwad.jobs j
                  JOIN gwad.gateways g ON g.id=j.gateway_id
                  JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
@@ -96,13 +96,14 @@ pub(super) async fn replace_pending(
             .execute(&mut **tx)
             .await?;
             super::dispatch::close_external(tx, id, "superseded").await?;
-            crate::events::store::read_outcome(
+            crate::events::store::order_outcome(
                 tx,
                 id,
                 crate::events::store::Outcome::Superseded {
                     successor: child,
                     reason,
                 },
+                Some(actor),
             )
             .await?;
             Ok(child)

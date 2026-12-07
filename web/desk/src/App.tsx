@@ -5,9 +5,9 @@ import { parse, useHash } from "./route";
 import { useSession } from "./session";
 import { Button } from "./ui";
 import { Gateway, Gateways } from "./views/Gateways";
-import { NewRead, ReadOnly } from "./views/NewRead";
-import { Queue } from "./views/Queue";
-import { Read, ReceiptView } from "./views/Read";
+import { NewOrder, ReadOnly } from "./views/NewOrder";
+import { Order, ReceiptView } from "./views/Order";
+import { Orders } from "./views/Orders";
 import { SignIn } from "./views/SignIn";
 import { Unavailable } from "./views/Unavailable";
 
@@ -15,21 +15,21 @@ function View({ hash }: { hash: string }) {
   const { user } = useSession();
   const { page, query } = parse(hash);
   if (!user) return null;
-  if (page === "queue") return <Queue query={query} />;
+  if (page === "orders") return <Orders query={query} />;
   if (page === "routes") return <Gateways query={query} />;
   const gateway = /^gateway\/([a-f0-9]{18})$/.exec(page);
   if (gateway?.[1]) return <Gateway recipient={gateway[1]} query={query} />;
-  if (page === "new") return user.writable ? <NewRead query={query} /> : <ReadOnly />;
-  const receipt = /^job\/([1-9]\d*)\/dispatches\/([1-9]\d*)$/.exec(page);
+  if (page === "new") return user.writable ? <NewOrder query={query} /> : <ReadOnly />;
+  const receipt = /^order\/([1-9]\d*)\/dispatches\/([1-9]\d*)$/.exec(page);
   if (receipt?.[1] && receipt[2])
     return <ReceiptView id={receipt[1]} number={Number(receipt[2])} query={query} />;
-  const read = /^job\/([1-9]\d*)$/.exec(page);
-  if (read?.[1]) return <Read id={read[1]} query={query} />;
+  const order = /^order\/([1-9]\d*)$/.exec(page);
+  if (order?.[1]) return <Order id={order[1]} query={query} />;
   return <Unavailable error={Error("Unknown desk view.")} page={page} />;
 }
 
 const nav = [
-  ["queue", "Read queue", /^(queue|job\/|new$)/],
+  ["orders", "Orders", /^(orders|order\/|new$)/],
   ["routes", "Gateway directory", /^(routes|gateway\/)/],
 ] as const;
 

@@ -144,6 +144,8 @@ code, samp, kbd { font: .92em var(--mono); overflow-wrap: anywhere; }
 
 /* Desk screenshots in the guide follow the reader's colour scheme. */
 .shot { margin: 1.6rem 0; }
+.shot a { display: block; cursor: zoom-in; }
+.shot a:focus-visible { outline: 3px solid var(--accent, #006552); outline-offset: 4px; border-radius: 12px; }
 .shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line, #d2ddda); border-radius: 10px; box-shadow: 0 12px 32px rgb(16 46 50 / 0.12); }
 .shot figcaption { margin-top: .6rem; font-size: .9rem; color: var(--muted, #526a70); }
 .desk-section { padding-block: clamp(2rem, 5vw, 4rem); border-top: 1px solid var(--line); }

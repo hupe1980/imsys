@@ -3,25 +3,28 @@
 use super::{
     Result, background,
     ops::{self, Ops},
-    store::{Job, Reused, State as JobState, Store, receipts::Admission, valid_reference},
+    store::{Job, Kind, Reused, State as JobState, Store, receipts::Admission, valid_reference},
 };
 use super::{
     commission::Provisioning,
-    store::access::Operator,
+    store::{access::Operator, accounts::Client},
     workforce::{self, Workforce},
 };
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, Request, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode, header},
+    extract::{MatchedPath, Path, Query, Request, State, rejection::JsonRejection},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{MethodRouter, get, post},
 };
-use gwa_core::{ProfileWindow, parse_recipient};
+use gwa_service::oauth::{
+    AccessTokens as Tokens, Refused, ResourceDescription, bearer_challenge, challenge,
+};
 use gwa_service::{ApiError, Desk, DeskFiles, invalid, problem, unavailable};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use smgw_wan::{ProfileWindow, parse_recipient};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc};
 
 type BoundCallbacks = Arc<Vec<String>>;
@@ -36,11 +39,11 @@ const BASE: &str = "/api/v1";
 /// exactly these (tested below), so the contract and the router cannot drift.
 fn operations() -> [(&'static str, MethodRouter<BoundCallbacks>); 8] {
     [
-        ("/reads", get(queue).post(submit)),
-        ("/reads/{id}", get(detail)),
-        ("/reads/{id}/dispatches", post(run_job)),
-        ("/reads/{id}/dispatches/{number}", get(monitor)),
-        ("/reads/{id}/supersede", post(rollover)),
+        ("/orders", get(queue).post(submit)),
+        ("/orders/{id}", get(detail)),
+        ("/orders/{id}/dispatches", post(run_job)),
+        ("/orders/{id}/dispatches/{number}", get(monitor)),
+        ("/orders/{id}/supersede", post(rollover)),
         ("/gateways", get(gateways_page)),
         ("/gateways/{recipient}", get(gateway_detail)),
         ("/session", get(session)),
@@ -48,12 +51,14 @@ fn operations() -> [(&'static str, MethodRouter<BoundCallbacks>); 8] {
 }
 
 fn api(access: DeskAccess, callbacks: BoundCallbacks, ops: Option<Arc<Ops>>) -> Router {
+    let challenge = access.challenge("");
     let routes = operations()
         .into_iter()
         .fold(Router::new(), |router, (path, method)| {
             router.route(path, method)
         })
         .route_layer(middleware::from_fn_with_state(access, employee_access))
+        .route_layer(middleware::from_fn_with_state(challenge, self::challenge))
         // The contract is public: the site publishes the same document.
         .route(
             "/openapi.json",
@@ -73,6 +78,8 @@ pub struct Options {
     /// The built desk (`web/desk/dist`); without it the desk serves the API only.
     pub desk: Option<PathBuf>,
     pub ops: Option<SocketAddr>,
+    /// Serve the read operations as MCP tools at `/mcp`.
+    pub mcp: bool,
 }
 
 pub async fn serve(options: Options) -> Result<()> {
@@ -84,12 +91,23 @@ pub async fn serve(options: Options) -> Result<()> {
         .transpose()
         .map_err(|e| format!("--desk: {e}"))?;
     let desk = Desk::bind(options.address)?;
+    // The desk's resource identifier: the audience of a platform's token (RFC 8707).
+    let resource = workforce.as_ref().map_or_else(
+        || format!("http://{}", desk.address()),
+        |w| w.origin().to_owned(),
+    );
+    let tokens = match std::env::var_os("GWAD_ACCOUNTS_CONFIG") {
+        Some(path) => Some(Arc::new(
+            Tokens::load(std::path::Path::new(&path), resource.clone()).await?,
+        )),
+        None => None,
+    };
     let mut listeners = BTreeMap::new();
     let mut owns_callbacks = true;
     let provisioning = Provisioning::load()?;
     let events = provisioning.events.map(Arc::new);
     for endpoint in provisioning.listeners {
-        match gwa_core::CallbackListener::bind(endpoint).await {
+        match smgw_wan::gwa::CallbackListener::bind(endpoint).await {
             Ok(listener) => {
                 listeners.insert(endpoint, listener);
             }
@@ -103,8 +121,8 @@ pub async fn serve(options: Options) -> Result<()> {
     }
     let callbacks = Arc::new(
         listeners
-            .keys()
-            .map(ToString::to_string)
+            .values()
+            .map(|l: &smgw_wan::gwa::CallbackListener| l.local_addr().to_string())
             .collect::<Vec<_>>(),
     );
     let pool = Store::authentication_pool()?;
@@ -123,8 +141,23 @@ pub async fn serve(options: Options) -> Result<()> {
     let access = DeskAccess {
         pool,
         workforce: workforce.clone(),
+        tokens: tokens.clone(),
+        ops: ops.clone(),
     };
-    let api = api(access, callbacks, ops);
+    let api = api(access.clone(), callbacks, ops);
+    let agents = if options.mcp {
+        let tools = crate::mcp::tools()?;
+        tools.verify(&api).await?;
+        let origin = workforce.as_ref().map(|w| w.origin());
+        let challenge = access.challenge("/mcp");
+        crate::mcp::server(tools, api.clone())
+            .router(origin)
+            .route_layer(middleware::from_fn_with_state(access, agent_access))
+            .route_layer(middleware::from_fn_with_state(challenge, self::challenge))
+    } else {
+        Router::new()
+    };
+    let agents = agents.merge(protected_resource(&resource, tokens.as_deref()));
     let worker = owns_callbacks.then(|| background::start(Arc::new(listeners)));
     let delivery = events
         .as_ref()
@@ -149,9 +182,9 @@ pub async fn serve(options: Options) -> Result<()> {
         origin: provider.origin(),
     });
     let outcome = tokio::select! {
-        result = desk.serve(api, files, login) => result,
+        result = desk.serve(api, agents, files, login) => result,
         signal = background::shutdown_signal() => signal,
-        () = Store::reap_expired(), if workforce.is_some() => Err(std::io::Error::other("workforce session cleanup stopped")),
+        () = Store::reap_expired(), if workforce.is_some() || tokens.is_some() => Err(std::io::Error::other("expired credential cleanup stopped")),
     };
     if let Some(worker) = worker {
         worker.shutdown().await;
@@ -170,6 +203,33 @@ pub async fn serve(options: Options) -> Result<()> {
 struct DeskAccess {
     pool: sqlx::PgPool,
     workforce: Option<Arc<Workforce>>,
+    /// Platform accounts' token issuers (D-019); `None` serves no account.
+    tokens: Option<Arc<Tokens>>,
+    ops: Option<Arc<Ops>>,
+}
+
+impl DeskAccess {
+    /// The `WWW-Authenticate` challenge for a `401` on `path` (`""` for the API),
+    /// or none when the desk takes no bearer token at all.
+    fn challenge(&self, path: &str) -> Option<Arc<str>> {
+        match (&self.tokens, &self.workforce) {
+            (Some(tokens), _) => Some(bearer_challenge(tokens.resource(), path).into()),
+            (None, None) => Some("Bearer".into()),
+            (None, Some(_)) => None,
+        }
+    }
+}
+
+/// RFC 9728 metadata for the API and for `/mcp`.
+fn protected_resource(resource: &str, tokens: Option<&Tokens>) -> Router {
+    gwa_service::oauth::protected_resource(
+        resource,
+        tokens.into_iter().flat_map(|t| t.issuers()),
+        ResourceDescription {
+            name: "imsys GWA desk",
+            documentation: "https://hupe1980.github.io/imsys/guide/api/",
+        },
+    )
 }
 
 #[derive(Clone)]
@@ -182,17 +242,81 @@ async fn session(
     Json(json!({
         "employee": user.label,
         "employee_id": user.employee,
+        "authtype": if user.account { "service_account" } else { "user" },
         "writable": user.writable,
         "has_scope": user.has_scope,
         "csrf": csrf.map(|Extension(token)| token.0),
     }))
 }
 
-async fn employee_access(
-    State(access): State<DeskAccess>,
-    mut request: Request,
-    next: Next,
-) -> std::result::Result<Response, ApiError> {
+type Identity<'h> = std::result::Result<(Operator, Option<&'h str>), ApiError>;
+
+/// Who the request's credential belongs to, and the session secret when the
+/// desk signs in through the organization. Counted by kind and outcome.
+async fn identify<'h>(access: &DeskAccess, headers: &'h HeaderMap) -> Identity<'h> {
+    let (kind, identity) = authenticate(access, headers).await;
+    if let Some(ops) = &access.ops {
+        let outcome = match &identity {
+            Ok(_) => "accepted",
+            Err(e) if e.status == StatusCode::SERVICE_UNAVAILABLE => "unavailable",
+            Err(_) => "refused",
+        };
+        ops.authenticated(kind, outcome);
+    }
+    identity
+}
+
+async fn authenticate<'h>(
+    access: &DeskAccess,
+    headers: &'h HeaderMap,
+) -> (&'static str, Identity<'h>) {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    // A platform's access token is a JWT; employee credentials and sessions never are.
+    if let (Some(tokens), Some(token)) = (&access.tokens, bearer.filter(|t| t.contains('.'))) {
+        return ("account", account(access, tokens, token).await);
+    }
+    let kind = if access.workforce.is_some() {
+        "session"
+    } else {
+        "credential"
+    };
+    (kind, employee(access, headers).await)
+}
+
+async fn account<'h>(access: &DeskAccess, tokens: &Tokens, token: &str) -> Identity<'h> {
+    let refused = || {
+        problem(
+            StatusCode::UNAUTHORIZED,
+            "The desk does not accept this token.",
+        )
+    };
+    let client = match tokens.verify(token).await {
+        Ok(client) => client,
+        Err(Refused::KeysUnavailable) => {
+            return Err(
+                unavailable("The identity provider cannot be reached. Retry shortly.")
+                    .retry_after(5),
+            );
+        }
+        Err(_) => return Err(refused()),
+    };
+    let mut connection = access.pool.acquire().await.map_err(service_unavailable)?;
+    let client = Client {
+        issuer: &client.issuer,
+        client_id: &client.client_id,
+        expires: client.expires,
+    };
+    let user = Store::authenticate_account(&mut connection, token, client)
+        .await
+        .map_err(service_unavailable)?
+        .ok_or_else(refused)?;
+    Ok((user, None))
+}
+
+async fn employee<'h>(access: &DeskAccess, headers: &'h HeaderMap) -> Identity<'h> {
     let denied = || {
         problem(
             StatusCode::UNAUTHORIZED,
@@ -203,19 +327,42 @@ async fn employee_access(
             },
         )
     };
-    let writable_request = !matches!(
-        *request.method(),
-        axum::http::Method::GET | axum::http::Method::HEAD
-    );
     // Read the credential before taking a database connection, so an anonymous
     // request never waits for one.
-    let user = if let Some(auth) = &access.workforce {
-        let secret = workforce::session(request.headers()).ok_or_else(denied)?;
+    if let Some(auth) = &access.workforce {
+        let secret = workforce::session(headers).ok_or_else(denied)?;
         let mut connection = access.pool.acquire().await.map_err(service_unavailable)?;
         let user = Store::authenticate_session(&mut connection, secret, auth.issuer())
             .await
             .map_err(service_unavailable)?
             .ok_or_else(denied)?;
+        return Ok((user, Some(secret)));
+    }
+    let key = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(denied)?;
+    let mut connection = access.pool.acquire().await.map_err(service_unavailable)?;
+    let user = Store::authenticate(&mut connection, key)
+        .await
+        .map_err(service_unavailable)?
+        .ok_or_else(denied)?;
+    Ok((user, None))
+}
+
+async fn employee_access(
+    State(access): State<DeskAccess>,
+    mut request: Request,
+    next: Next,
+) -> std::result::Result<Response, ApiError> {
+    let writable_request = !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
+    let (user, secret) = identify(&access, request.headers()).await?;
+    if let (Some(auth), Some(secret)) = (&access.workforce, secret) {
         if writable_request && !auth.allows_write(request.headers(), secret) {
             return Err(problem(
                 StatusCode::FORBIDDEN,
@@ -224,29 +371,46 @@ async fn employee_access(
         }
         let csrf = SessionCsrf(workforce::csrf(secret));
         request.extensions_mut().insert(csrf);
-        user
-    } else {
-        let key = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .filter(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
-            .ok_or_else(denied)?
-            .to_owned();
-        let mut connection = access.pool.acquire().await.map_err(service_unavailable)?;
-        Store::authenticate(&mut connection, &key)
-            .await
-            .map_err(service_unavailable)?
-            .ok_or_else(denied)?
-    };
+    }
     if !user.writable && writable_request {
         return Err(problem(
             StatusCode::FORBIDDEN,
             "A dispatcher credential is required.",
         ));
     }
+    // A platform places orders and reads; dispatch and supersede wake or replace
+    // a household's order, and stay a person's decision (constitution P6).
+    let places_order = request.method() == Method::POST
+        && request
+            .extensions()
+            .get::<MatchedPath>()
+            .is_some_and(|p| p.as_str().ends_with("/orders"));
+    if user.account && writable_request && !places_order {
+        return Err(problem(
+            StatusCode::FORBIDDEN,
+            "A platform account places orders; dispatch and supersede stay with people.",
+        ));
+    }
     request.extensions_mut().insert(user);
+    Ok(next.run(request).await)
+}
+
+/// `/mcp` admits a signed-in viewer only. Every tool reads, and an agent
+/// platform holding a dispatcher's credential could also use it on the write
+/// routes, so agents get viewer credentials. Each call is authorized again as
+/// its caller when the tool forwards it.
+async fn agent_access(
+    State(access): State<DeskAccess>,
+    request: Request,
+    next: Next,
+) -> std::result::Result<Response, ApiError> {
+    let (user, _) = identify(&access, request.headers()).await?;
+    if user.writable {
+        return Err(problem(
+            StatusCode::FORBIDDEN,
+            "Use a viewer credential for agents; dispatch stays with people.",
+        ));
+    }
     Ok(next.run(request).await)
 }
 
@@ -273,12 +437,9 @@ async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) ->
         return Err(invalid("Choose a single page direction."));
     }
     if let Some(s) = q.state.as_deref()
-        && !matches!(
-            s,
-            "pending" | "succeeded" | "meter_unavailable" | "superseded"
-        )
+        && !matches!(s, "pending" | "accepted" | "failed" | "superseded")
     {
-        return Err(invalid("Unknown read status."));
+        return Err(invalid("Unknown order status."));
     }
     if let Some(value) = q.dispatch_state.as_deref()
         && !matches!(
@@ -314,7 +475,7 @@ async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) ->
         .await
         .map_err(service_unavailable)?;
     Ok(Json(
-        json!({"reads": page.jobs, "next": page.next, "previous": page.previous}),
+        json!({"orders": page.jobs, "next": page.next, "previous": page.previous}),
     ))
 }
 
@@ -363,7 +524,7 @@ struct HistoryQuery {
 fn not_found() -> ApiError {
     problem(
         StatusCode::NOT_FOUND,
-        "No such read or gateway in your assignments.",
+        "No such order or gateway in your assignments.",
     )
 }
 
@@ -411,8 +572,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|n| format!("{n:02x}")).collect()
 }
 
-fn read_url(id: i64) -> String {
-    format!("{BASE}/reads/{id}")
+fn order_url(id: i64) -> String {
+    format!("{BASE}/orders/{id}")
 }
 
 fn describe(job: Job) -> Json<Value> {
@@ -420,6 +581,7 @@ fn describe(job: Job) -> Json<Value> {
         "id": job.id.to_string(),
         "recipient": hex(&job.recipient),
         "pin": hex(&job.pin),
+        "kind": job.kind.as_str(),
         "window_start": job.window.first(),
         "created_by": job.created_by,
         "created_by_id": job.created_by_id,
@@ -433,22 +595,15 @@ fn describe(job: Job) -> Json<Value> {
     });
     obj["state"] = match job.state {
         JobState::Pending => json!("pending"),
-        JobState::MeterUnavailable => json!("meter_unavailable"),
-        JobState::Succeeded(rows) => {
-            // Exact decimals: coefficient × 10^scale, the coefficient as a string.
-            obj["records"] = rows
-                .iter()
-                .map(|r| {
-                    json!({
-                        "reference_utc": r.reference_utc,
-                        "measured_utc": r.measured_utc,
-                        "coefficient": r.coefficient.to_string(),
-                        "scale": r.scale,
-                        "meter_status": r.meter_status,
-                    })
-                })
-                .collect();
-            json!("succeeded")
+        JobState::Accepted => json!("accepted"),
+        JobState::Failed(refusal) => {
+            obj["failure"] = json!(if refusal.is_meter_unavailable() {
+                "meter_unavailable"
+            } else {
+                "refused"
+            });
+            obj["refusal"] = json!(refusal.to_string());
+            json!("failed")
         }
         JobState::Superseded {
             successor,
@@ -468,7 +623,7 @@ fn operation_error(e: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
     let msg = e.to_string();
     if matches!(
         msg.as_str(),
-        "unknown GWA job ID" | "unknown gateway recipient"
+        "unknown order ID" | "unknown gateway recipient"
     ) {
         not_found()
     } else if e.is::<Reused>() {
@@ -561,10 +716,11 @@ async fn detail(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NewRead {
+struct NewOrder {
     client_reference: String,
     recipient: String,
     revision: i64,
+    kind: String,
     window_start: i64,
 }
 
@@ -600,7 +756,7 @@ fn idempotency_key(headers: &HeaderMap) -> std::result::Result<String, ApiError>
 
 /// The REF-3 and REF-1 checks that need no database: the header is present,
 /// names the body's reference, and the reference is well formed.
-fn reference(headers: &HeaderMap, body: &NewRead) -> std::result::Result<(), ApiError> {
+fn reference(headers: &HeaderMap, body: &NewOrder) -> std::result::Result<(), ApiError> {
     if idempotency_key(headers)? != body.client_reference {
         return Err(invalid("Idempotency-Key must equal client_reference."));
     }
@@ -615,15 +771,17 @@ fn reference(headers: &HeaderMap, body: &NewRead) -> std::result::Result<(), Api
 async fn submit(
     Extension(user): Extension<Operator>,
     headers: HeaderMap,
-    input: std::result::Result<Json<NewRead>, JsonRejection>,
+    input: std::result::Result<Json<NewOrder>, JsonRejection>,
 ) -> std::result::Result<Response, ApiError> {
     let Json(input) = input.map_err(|rejection| {
         invalid(format!(
-            "Send client_reference, recipient, revision and window_start as JSON: {}",
+            "Send client_reference, recipient, revision, kind and window_start as JSON: {}",
             rejection.body_text()
         ))
     })?;
     reference(&headers, &input)?;
+    let kind = Kind::parse(&input.kind)
+        .ok_or_else(|| invalid("Choose historic or on_demand as the kind."))?;
     let window = ProfileWindow::new(input.window_start).map_err(invalid)?;
     // Events report instants in RFC 3339, which ends with year 9999.
     if input.window_start > 253_402_298_100 {
@@ -632,13 +790,19 @@ async fn submit(
     let id = parse_recipient(&input.recipient).map_err(|_| not_found())?;
     let mut store = employee_store(&user).await?;
     let job = store
-        .submit(&input.client_reference, id, Some(input.revision), window)
+        .submit(
+            &input.client_reference,
+            id,
+            Some(input.revision),
+            kind,
+            window,
+        )
         .await
         .map_err(operation_error)?;
     // A repeat returns the original acknowledgement, status included (REF-4).
     Ok((
         StatusCode::CREATED,
-        [(header::LOCATION, read_url(job.id))],
+        [(header::LOCATION, order_url(job.id))],
         describe(job),
     )
         .into_response())
@@ -705,14 +869,14 @@ async fn run_job(
         Admission::Conflict => Err(problem(
             StatusCode::CONFLICT,
             if callbacks.is_empty() {
-                "Callback listener unavailable. Restore the configured listener, then refresh this read."
+                "Callback listener unavailable. Restore the configured listener, then refresh this order."
             } else {
-                "Refresh this read to review its latest receipt and commissioned target."
+                "Refresh this order to review its latest receipt and commissioned target."
             },
         )
-        .location(read_url(id))),
+        .location(order_url(id))),
         Admission::Busy => Err(unavailable(
-            "This read is busy. Retry the same dispatch decision in one second.",
+            "This order is busy. Retry the same dispatch decision in one second.",
         )
         .retry_after(1)),
         Admission::Full => Err(problem(
@@ -744,6 +908,26 @@ async fn rollover(
     Ok(describe(job))
 }
 
+/// The API router over an unreachable database, for tests that need routing
+/// and authentication only.
+#[cfg(test)]
+pub(crate) fn test_api() -> Router {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(300))
+        .connect_lazy("postgres://127.0.0.1:1/unused")
+        .expect("a lazy pool");
+    api(
+        DeskAccess {
+            pool,
+            workforce: None,
+            tokens: None,
+            ops: None,
+        },
+        Arc::default(),
+        None,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,11 +943,12 @@ mod tests {
         map
     }
 
-    fn body(reference: &str) -> NewRead {
-        NewRead {
+    fn body(reference: &str) -> NewOrder {
+        NewOrder {
             client_reference: reference.into(),
             recipient: "0e5453540000000001".into(),
             revision: 1,
+            kind: "historic".into(),
             window_start: 0,
         }
     }
@@ -828,6 +1013,8 @@ mod tests {
         let access = DeskAccess {
             pool,
             workforce: None,
+            tokens: None,
+            ops: None,
         };
         Router::new()
             .nest("/api", api(access, Arc::default(), None))
@@ -889,7 +1076,7 @@ mod tests {
         let response = app
             .clone()
             .oneshot(
-                axum::http::Request::get(format!("{BASE}/reads"))
+                axum::http::Request::get(format!("{BASE}/orders"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -899,6 +1086,22 @@ mod tests {
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
             "application/problem+json"
+        );
+        // RFC 6750 §3: the scheme, and with a presented credential, why.
+        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+        let presented = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get(format!("{BASE}/orders"))
+                    .header(header::AUTHORIZATION, "Bearer not-a-credential")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            presented.headers()[header::WWW_AUTHENTICATE],
+            "Bearer error=\"invalid_token\""
         );
         let unknown = app
             .oneshot(
@@ -916,10 +1119,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rfc_9728_metadata_names_the_desk_and_its_issuers() {
+        for (path, resource) in [
+            (
+                gwa_service::oauth::METADATA.to_owned(),
+                "https://desk.example",
+            ),
+            (
+                format!("{}/mcp", gwa_service::oauth::METADATA),
+                "https://desk.example/mcp",
+            ),
+        ] {
+            let response = protected_resource("https://desk.example", None)
+                .oneshot(axum::http::Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let metadata: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(metadata["resource"], resource);
+            // A desk without an issuer serves no platform account.
+            assert_eq!(metadata["authorization_servers"], json!([]));
+            assert_eq!(metadata["bearer_methods_supported"], json!(["header"]));
+        }
+    }
+
+    #[tokio::test]
     async fn a_database_failure_is_a_fixed_problem() {
         let response = router()
             .oneshot(
-                axum::http::Request::get(format!("{BASE}/reads"))
+                axum::http::Request::get(format!("{BASE}/orders"))
                     .header(header::AUTHORIZATION, format!("Bearer {}", "a".repeat(64)))
                     .body(Body::empty())
                     .unwrap(),

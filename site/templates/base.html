@@ -24,14 +24,41 @@
   <meta property="og:site_name" content="{{ config.title }}">
   <meta property="og:description" content="{{ description }}">
   <meta property="og:url" content="{{ current_url | safe }}">
+  <meta property="og:locale" content="en">
+  <meta name="twitter:title" content="{{ doc_title }}">
+  <meta name="twitter:description" content="{{ description }}">
+  {% set home_url = get_url(path='') %}{% set guide_url = get_url(path='guide/') %}
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
-      "@type": "{% if on_home %}WebSite{% elif page %}TechArticle{% else %}CollectionPage{% endif %}",
-      "name": {{ doc_title | json_encode | safe }},
-      "description": {{ description | json_encode | safe }},
-      "url": {{ current_url | json_encode | safe }},
-      "inLanguage": "en"
+      "@graph": [
+        {% if on_home %}{
+          "@type": "SoftwareSourceCode",
+          "name": {{ config.title | json_encode | safe }},
+          "description": {{ description | json_encode | safe }},
+          "url": {{ current_url | json_encode | safe }},
+          "codeRepository": {{ config.extra.repo | json_encode | safe }},
+          "programmingLanguage": "Rust",
+          "license": ["https://opensource.org/licenses/MIT", "https://www.apache.org/licenses/LICENSE-2.0"],
+          "keywords": ["smart meter gateway", "SMGW", "gateway administration", "BSI TR-03109", "metering point operator", "Rust"],
+          "inLanguage": "en"
+        }{% else %}{
+          "@type": "{% if page %}TechArticle{% else %}CollectionPage{% endif %}",
+          "headline": {{ doc_title | json_encode | safe }},
+          "description": {{ description | json_encode | safe }},
+          "url": {{ current_url | json_encode | safe }},
+          "isPartOf": {"@type": "WebSite", "name": {{ config.title | json_encode | safe }}, "url": {{ home_url | json_encode | safe }}},
+          "inLanguage": "en"
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": {{ config.title | json_encode | safe }}, "item": {{ home_url | json_encode | safe }}},
+            {"@type": "ListItem", "position": 2, "name": "Developer guide", "item": {{ guide_url | json_encode | safe }}}{% if page %},
+            {"@type": "ListItem", "position": 3, "name": {{ page.title | json_encode | safe }}, "item": {{ current_url | json_encode | safe }}}{% endif %}
+          ]
+        }{% endif %}
+      ]
     }
   </script>
   <link rel="stylesheet" href="{{ prefix }}style.css">

@@ -158,7 +158,7 @@ async fn login(
     let Ok(Form(input)) = form else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Some(destination) = destination::parse(input.return_to.as_deref().unwrap_or("#queue"))
+    let Some(destination) = destination::parse(input.return_to.as_deref().unwrap_or("#orders"))
     else {
         return (StatusCode::BAD_REQUEST, "Choose a local desk view.").into_response();
     };

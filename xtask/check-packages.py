@@ -12,7 +12,8 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CRATES = ("mme", "smgw-core", "smgw-lmn", "smgw-cls", "smgw-sec", "smgw", "gwa-core", "gwa-events")
+CRATES = ("mme", "smgw-core", "smgw-lmn", "smgw-cls", "smgw-sec", "smgw", "smgw-wan", "gwa-events",
+          "gwa-service")
 
 
 def cargo_metadata(directory, *args):
@@ -122,7 +123,10 @@ def exercise_archives(workspace):
     subprocess.run(["cargo", "run", "--locked", "-p", "xtask", "--", "gen-pki", pki],
                    cwd=ROOT, check=True)
     cargo("test", "mme")
-    cargo("test", "gwa-core", "--all-targets")
+    cargo("run", "gwa-events", "--features", "envelope", "--example", "envelope")
+    cargo("run", "gwa-service", "--example", "hello")
+    cargo("test", "gwa-service", "--all-features", "--all-targets")
+    cargo("test", "smgw-wan", "--all-features", "--all-targets")
     cargo("test", "smgw-core", "--all-targets")
     cargo("test", "smgw-sec", "--features", "openssl", "--all-targets")
     cargo("test", "smgw-lmn", "--features", "simulator", "--all-targets")
@@ -132,6 +136,7 @@ def exercise_archives(workspace):
     cargo("run", "smgw-lmn", "--features", "mbus", "--example", "oms_gas")
     cargo("test", "smgw-cls", "--features", "fnn-bridge", "--test", "lpc_bridge",
           "--test", "relay_bridge")
+    cargo("test", "smgw-cls", "--features", "zaehlzeit", "--test", "zaehlzeit")
     cargo("run", "smgw-cls", "--features", "simulator,fsch-tariff", "--example",
           "mms_tariff", "--", pki)
     cargo("build", "smgw-cls", "--features", "eedi", "--example", "eedi_control")

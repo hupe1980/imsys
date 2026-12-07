@@ -11,8 +11,9 @@
 //!    `type`, `dataschema` and a known `dataclassification`;
 //! 4. an event under another `dataschema` is acknowledged and ignored;
 //! 5. `data` is a valid `erasure@1` document;
-//! 6. `(source, id)` is claimed in the erasure's transaction, so a repeat is
-//!    acknowledged without effect (SR-002).
+//! 6. `(source, id)` is claimed for the authenticated sender in the erasure's
+//!    transaction: a repeat from that sender is acknowledged without effect
+//!    (SR-002), the same pair from another sender is refused with `409` (CE-1).
 use super::{
     Cause, ERASURE_SCHEMA,
     config::Events,
@@ -278,9 +279,20 @@ pub(crate) async fn process(
         id,
     };
     let mut tx = db.begin().await?;
-    let Some(inbox) = store::claim(&mut tx, source, &cause.id, sender).await? else {
-        tx.commit().await?;
-        return Ok(Reply::Accepted("duplicate"));
+    let inbox = match store::claim(&mut tx, source, &cause.id, sender).await? {
+        store::Claim::New(inbox) => inbox,
+        store::Claim::Duplicate => {
+            tx.commit().await?;
+            return Ok(Reply::Accepted("duplicate"));
+        }
+        store::Claim::Conflict => {
+            tx.rollback().await?;
+            eprintln!("gwad: sender {sender} reused another sender's event source and id");
+            return Ok(Reply::Problem(
+                StatusCode::CONFLICT,
+                "another sender already delivered this source and id",
+            ));
+        }
     };
     let mut references = vec![erasure.subject.clone()];
     references.extend(erasure.also_known_as.iter().cloned());
@@ -291,6 +303,7 @@ pub(crate) async fn process(
             basis: &erasure.basis,
             client_reference: erasure.client_reference.as_deref(),
             cause: Some(cause.clone()),
+            actor: super::Actor::service(sender),
         },
     )
     .await?;
@@ -306,6 +319,7 @@ pub(crate) async fn process(
         inbox,
         &serde_json::to_value(&erasure.subject)?,
         &cause,
+        sender,
         outcome,
     )
     .await?;

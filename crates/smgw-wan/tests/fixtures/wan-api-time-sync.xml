@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+CosemIC 32845 Time Sync Statusp
+
+GET /smgw/cosem/ldevs/emfc00012345678.sm/objects/01005e31803a
+GET /smgw/cosem/ldevs/<SMGW-ID>.sm/objects/01005e31803a
+
+Der logical_name wird auch im Attribut id verwendet.
+-->
+<tss:object class_id="32845" class_version="0"
+            id="01005e31803a.emfc0a12345678.sm"
+            xmlns:tss="urn:k461-dke-de:timesyncstatus-1"
+            xmlns:cox="urn:k461-dke-de:extension-1"
+            xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <tss:attributes>
+        <!-- 
+        logicalname des Objektes identisch zum Attribut id 
+        01005e31803a.<SMGW-ID>.sm
+        -->
+        <cox:logical_name>01005e31803a.emfc0a12345678.sm</cox:logical_name>
+        <tss:time_valid>true</tss:time_valid>
+        <tss:current_time>2026-02-20T11:53:00</tss:current_time>
+        <tss:last_sync_time>2026-02-20T00:00:07</tss:last_sync_time>
+        <tss:last_deviation_ok>true</tss:last_deviation_ok>
+        <tss:last_deviation>200</tss:last_deviation>
+        <tss:last_rtt>1890</tss:last_rtt>
+    </tss:attributes>
+</tss:object>

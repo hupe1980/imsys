@@ -1,0 +1,30 @@
+{
+  "authid": "e-1042",
+  "authtype": "user",
+  "data": {
+    "client_reference": "morning-order-2026-11-30",
+    "gateway": "0e5453540000000001",
+    "kind": "historic",
+    "metering_point": "DE0001234567890123456789012345678",
+    "order": 44,
+    "reason": "Gateway certificate renewed",
+    "successor": 45,
+    "window": {
+      "end": "2026-11-30T06:45:00Z",
+      "period_seconds": 900,
+      "start": "2026-11-30T06:00:00Z"
+    }
+  },
+  "datacategory": "standard",
+  "dataclassification": "confidential",
+  "datacontenttype": "application/json",
+  "dataregulation": "GDPR",
+  "dataschema": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.superseded.json",
+  "id": "order-44-superseded",
+  "partitionkey": "DE0001234567890123456789012345678",
+  "source": "https://gwa.example/tenants/lab/imsys",
+  "specversion": "1.0",
+  "subject": "morning-order-2026-11-30",
+  "time": "2026-11-30T06:47:00Z",
+  "type": "de.imsys.gateway.delivery.superseded"
+}

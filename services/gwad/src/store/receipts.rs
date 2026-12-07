@@ -4,7 +4,7 @@ use sqlx::{Connection, PgConnection, Row, postgres::PgRow};
 
 #[derive(Debug, Serialize)]
 pub struct Receipt {
-    #[serde(rename = "read")]
+    #[serde(rename = "order")]
     pub job: String,
     pub number: i32,
     pub employee: String,
@@ -17,7 +17,7 @@ pub struct Receipt {
     pub next_eligible_at: Option<i64>,
     pub reason: Option<String>,
     pub monitor: String,
-    pub read_url: String,
+    pub order_url: String,
 }
 
 impl Receipt {
@@ -28,7 +28,7 @@ impl Receipt {
     fn from_row(row: &PgRow) -> Result<Self> {
         let job: i64 = row.try_get("job_id")?;
         let number: i32 = row.try_get("number")?;
-        let read_url = format!("/api/v1/reads/{job}");
+        let order_url = format!("/api/v1/orders/{job}");
         Ok(Self {
             job: job.to_string(),
             number,
@@ -41,8 +41,8 @@ impl Receipt {
             expires_at: row.try_get("expires_at")?,
             next_eligible_at: row.try_get("next_eligible_at")?,
             reason: row.try_get("reason")?,
-            monitor: format!("{read_url}/dispatches/{number}"),
-            read_url,
+            monitor: format!("{order_url}/dispatches/{number}"),
+            order_url,
         })
     }
 }
@@ -175,7 +175,7 @@ async fn admit(
     let Some(grant) = grant else {
         return Ok(Some(Admission::Unauthorized));
     };
-    if !grant.try_get::<bool, _>("writable")? {
+    if !grant.try_get::<bool, _>("writable")? || !grant.try_get::<bool, _>("person")? {
         return Ok(Some(Admission::Forbidden));
     }
 

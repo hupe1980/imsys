@@ -1,0 +1,34 @@
+[package]
+name = "smgw-wan"
+description = "Smart meter gateway WAN side: BSI WAN-API 2.0.0 delivery orders, gateway state and device information, the administrator's wake-up and pinned callback, and INFO-REPORT sealing for the EMT"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+keywords = ["smgw", "wan-api", "smart-meter", "cms", "bsi"]
+categories = ["network-programming", "parser-implementations", "cryptography"]
+
+[features]
+# Loopback management transport: credential bundles, pinned mutual TLS and HTTP framing.
+transport = ["dep:httparse", "dep:smgw-sec", "smgw-sec/async-tls", "dep:openssl", "dep:tokio"]
+# CMS for INFO-REPORT: the gateway seals an export, the EMT opens it.
+cms = ["dep:openssl"]
+
+[dependencies]
+httparse = { version = "1", optional = true }
+openssl = { workspace = true, optional = true }
+roxmltree = "0.21"
+smgw-core.workspace = true
+smgw-sec = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["sync"] }
+xml = "1.4"
+
+[dev-dependencies]
+openssl.workspace = true
+tokio.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

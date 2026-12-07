@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+Abfrage des Systemlogs ohne Einschränkungen
+
+GET /smgw/cosem/ldevs/<SMGW-ID>.sm/objects/0000636201ff
+
+Die SMGW-ID wird im Attribut id und im logical_name verwendet.
+-->
+<prog:object class_id="7" class_version="1"
+             id="0000636201ff.emfc0a12345678.sm"
+             xmlns:prog="urn:k461-dke-de:profile_generic-1"
+             xmlns:cox="urn:k461-dke-de:extension-1"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <prog:attributes>
+        <!-- ID des Systemlogbuch 0000636201ff.<SMGW-ID>.sm -->
+        <cox:logical_name>0000636201ff.emfc0a12345678.sm</cox:logical_name>
+        <prog:capture_objects>
+            <prog:capture_object>
+                <!--
+                Verweis auf die im Profile Generic enthaltenen Objekte
+                Im Systemlog sind Objekte vom Typ Event (IC 32819).
+                -->
+                <cox:logical_name>01005e3180a3.emfc0a12345678.sm</cox:logical_name>
+                <cox:class_id>32819</cox:class_id>
+                <cox:class_version>1</cox:class_version>
+            </prog:capture_object>
+        </prog:capture_objects>
+        <prog:buffer>
+            <prog:logbook>
+                <prog:logentry>
+                    <cox:timestamp>2025-12-01T12:00:00Z</cox:timestamp>
+                    <cox:record_number>1</cox:record_number>
+                    <cox:type>
+                        <cox:version>2</cox:version>
+                        <cox:vendor_id>VID</cox:vendor_id>
+                        <cox:event_id>10087</cox:event_id>
+                        <cox:event_sub_id>0</cox:event_sub_id>
+                    </cox:type>
+                </prog:logentry>
+                <!-- Beispiel für einen zweiten Eintrag -->
+                <prog:logentry>
+                    <cox:timestamp>2025-12-01T13:00:00Z</cox:timestamp>
+                    <cox:record_number>2</cox:record_number>
+                    <cox:type>
+                        <cox:version>2</cox:version>
+                        <cox:vendor_id>FNN</cox:vendor_id>
+                        <cox:event_id>20011</cox:event_id>
+                        <cox:event_sub_id>6</cox:event_sub_id>
+                    </cox:type>
+                    <!--
+                    Message Extension mit der Angabe von Zeichenketten, siehe dazu Meldungen aus der -10
+                    z.B.
+                    Das Auswertungsprofil [1] wurde nicht aktualisiert. Der Parameter [2] ist schreibgeschützt.
+                    -->
+                    <cox:message_extensions>
+                        <cox:message_extension>01005e318021.tafid.sm</cox:message_extension>
+                        <cox:message_extension>archive_duration</cox:message_extension>
+                    </cox:message_extensions>
+                </prog:logentry>
+            </prog:logbook>
+        </prog:buffer>
+        <!-- optionale Signatur der gesamtes Logbuch-->
+        <prog:signature>aabb0011</prog:signature>
+    </prog:attributes>
+</prog:object>

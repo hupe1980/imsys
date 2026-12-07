@@ -1,6 +1,6 @@
 # smgw-core
 
-Allocation-free Rust metering engines for smart meter gateways. Commission a meter channel and supply its readings, timestamps and quality. The crate builds with `no_std` and has zero dependencies.
+`smgw-core` holds the allocation-free metering engines (tariff use cases, TAF) of a smart meter gateway under BSI TR-03109-1, for embedded gateway firmware and simulators. Commission a meter channel and supply its readings, timestamps and quality. The crate builds with `no_std`, without an allocator, and has zero dependencies.
 
 | Engines | What they do |
 | --- | --- |
@@ -12,4 +12,6 @@ From a workspace checkout, run `cargo run --locked -p smgw-core --example taf8` 
 
 The `wakeup` module constructs and parses gateway administrator datagrams. Use `WakeUpPrefix::new` to obtain the exact message bytes to sign, and `with_p256_signature` to attach the fixed-width signature components. `parse` returns an `UnverifiedWakeUp` that requires recipient, signature, freshness and replay verification by the host.
 
-[Metering guide](https://hupe1980.github.io/imsys/guide/metering/) · [Load profiles](https://hupe1980.github.io/imsys/guide/load-profiles/) · [Wake-up verification](https://hupe1980.github.io/imsys/guide/wakeup/)
+MSRV 1.90. [Metering guide](https://hupe1980.github.io/imsys/guide/metering/) · [Load profiles](https://hupe1980.github.io/imsys/guide/load-profiles/) · [Wake-up verification](https://hupe1980.github.io/imsys/guide/wakeup/)
+
+Licensed under MIT OR Apache-2.0.

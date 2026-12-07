@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+Start einer Auslesung im Bedarfsfall
+TAF1, TAF2, TAF7, TAF8, TAF15 einmaliger Versand von Tageswerten zum benannten Stichtag
+
+PUT /smgw/cosem/ldevs/<TAF-ID>.sm/objects/01005e31803b
+PUT /smgw/cosem/ldevs/tafid.sm/objects/01005e31803b
+
+Das Objekt ist in der Domände des Zählers vorhanden und wird überschrieben.
+-->
+<odr:object class_id="32820" class_version="1"
+            id="01005e31803b.tafid.sm"
+            xmlns:odr="urn:k461-dke-de:on_demand_delivery-1"
+            xmlns:cox="urn:k461-dke-de:extension-1"
+            xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <odr:attributes>
+        <!-- 
+        logicalname des Objektes identisch zum Attribut id 
+        01005e31803b.<TAF-ID>.sm
+        -->
+        <cox:logical_name>01005e31803b.tafid.sm</cox:logical_name>
+        <!--
+        Verweis auf das zu benutzende EMT-Profil
+        Das Objekt muss in der Zählerdomäne vorhanden sein.
+        -->
+        <odr:comm_profile_reference>
+            <!-- 01005e318011.<EMT-ID>.sm -->
+            <cox:logical_name>01005e318011.emtreceiver1.sm</cox:logical_name>
+            <cox:class_id>32795</cox:class_id>
+            <cox:class_version>1</cox:class_version>
+        </odr:comm_profile_reference>
+        <!--
+        Verweis auf das zu benutzende QoS Objekt
+        Das Objekt muss in der Zählerdomäne vorhanden sein.
+        -->
+        <odr:qos_profile_reference>
+            <!-- 01005e318013.<EMT-ID>.sm -->
+            <cox:logical_name>01005e318013.emtreceiver1.sm</cox:logical_name>
+            <cox:class_id>32799</cox:class_id>
+            <cox:class_version>1</cox:class_version>
+        </odr:qos_profile_reference>
+        <!--
+        Angabe des bereitzustellenden Tageswertes
+        -->
+        <odr:meter_reading_date>2025-12-19</odr:meter_reading_date>
+    </odr:attributes>
+</odr:object>
