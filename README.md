@@ -62,4 +62,15 @@ The libraries build on Rust 1.90 (`gwa-events` on 1.85); `gwad` needs 1.94.
 
 [Developer guide](https://hupe1980.github.io/imsys/guide/) · [Build and preview the site](https://hupe1980.github.io/imsys/guide/development/#build-the-documentation) · [Changelog](CHANGELOG.md)
 
+## Part of the Open Utility Stack
+
+imsys is the platform for the smart-meter gateway administrator in the [Open Utility
+Stack](https://hupe1980.github.io/open-utility-stack/), open source for energy, e-mobility
+and telco. Its services are a reference implementation: run them as they are, or build
+your own on `gwa-events`, `gwa-service`, `smgw`, `smgw-cls` and `smgw-wan`. It speaks the
+stack's role contracts (`erasure@1`), so any system that speaks them can work beside it or
+take its place. See the
+[platforms](https://hupe1980.github.io/open-utility-stack/docs/platforms/) and the
+[contracts](https://hupe1980.github.io/open-utility-stack/docs/contracts/).
+
 Licensed under MIT OR Apache-2.0.
