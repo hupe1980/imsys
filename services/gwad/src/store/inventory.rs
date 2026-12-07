@@ -241,74 +241,18 @@ impl Store {
         }
         review.verify()?;
         let mut tx = self.db.begin().await?;
-        // Request retries serialize separately from the single-bigint recipient locks.
-        sqlx::query("SELECT pg_advisory_xact_lock(1196904773, hashtext($1))")
-            .bind(key)
-            .execute(&mut *tx)
-            .await?;
-        if let Some(previous) = receipt(&mut tx, key).await? {
-            if previous.digest != review.digest || previous.reason != reason {
-                return Err("request ID already belongs to a different review or reason".into());
+        // A failed apply rolls back now: a dropped transaction would keep its
+        // gateway locks until this connection is next used.
+        match apply(&mut tx, &self.actor, intents, review, key, reason).await {
+            Ok(receipt) => {
+                tx.commit().await?;
+                Ok(receipt)
             }
-            tx.commit().await?;
-            return Ok(previous);
-        }
-        let entries = ordered(intents)?;
-        // Insert new identities in recipient order, then use the exact key used by dispatch.
-        // Stub identities and the entire batch roll back together on a conflict.
-        let ids: Vec<_> = entries.keys().map(|id| id.to_vec()).collect();
-        sqlx::query("INSERT INTO gwad.gateways(recipient) SELECT id FROM unnest($1::bytea[]) AS incoming(id) ORDER BY id ON CONFLICT DO NOTHING")
-            .bind(&ids).execute(&mut *tx).await?;
-        let locks:Vec<bool>=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(g.id) FROM gwad.gateways g WHERE recipient=ANY($1) ORDER BY recipient")
-            .bind(&ids).fetch_all(&mut *tx).await?;
-        if locks.len() != entries.len() || locks.contains(&false) {
-            return Err("gateway busy; review again when its dispatch finishes".into());
-        }
-        // Submissions and admissions hold KEY SHARE so wake-up clock updates can proceed.
-        // Inventory needs UPDATE to fence both until its review and revisions commit.
-        sqlx::query(
-            "SELECT id FROM gwad.gateways WHERE recipient=ANY($1) ORDER BY recipient FOR UPDATE",
-        )
-        .bind(&ids)
-        .execute(&mut *tx)
-        .await?;
-        let fresh = preview(&mut tx, &entries).await?;
-        if fresh != *review {
-            return Err(
-                "inventory, pending reads or provisioned identity changed; preview again".into(),
-            );
-        }
-        sqlx::query(
-            "INSERT INTO gwad.inventory_receipts(request_id,digest,actor,reason,changes)
-            VALUES ($1,$2,$3,$4,$5::text::jsonb)",
-        )
-        .bind(key)
-        .bind(&review.digest)
-        .bind(&self.actor)
-        .bind(reason)
-        .bind(serde_json::to_string(&review.changes)?)
-        .execute(&mut *tx)
-        .await?;
-        for change in &fresh.changes {
-            if change.before.as_ref() == Some(&change.after) {
-                continue;
+            Err(error) => {
+                tx.rollback().await?;
+                Err(error)
             }
-            let r = &change.after;
-            let id = parse_recipient(&r.recipient)?;
-            sqlx::query("WITH added AS (
-                INSERT INTO gwad.gateway_revisions(gateway_id,revision,active,name,bundle,callback,wakeup,peer_pin,request_id)
-                SELECT g.id,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9 FROM gwad.gateways g WHERE g.recipient=$1
-                RETURNING gateway_id,revision)
-                UPDATE gwad.gateways g SET current_revision=added.revision,name_key=$10 FROM added WHERE g.id=added.gateway_id")
-                .bind(id.as_slice()).bind(r.revision).bind(r.active).bind(&r.route.name).bind(&r.route.bundle)
-                .bind(r.route.callback.to_string()).bind(r.route.wakeup.to_string()).bind(&r.route.pin).bind(key)
-                .bind(r.route.name.trim().to_lowercase()).execute(&mut *tx).await?;
         }
-        let applied = receipt(&mut tx, key)
-            .await?
-            .ok_or("missing inventory receipt")?;
-        tx.commit().await?;
-        Ok(applied)
     }
 
     pub async fn current_route(&mut self, recipient: [u8; 9]) -> Result<Option<Revision>> {
@@ -439,6 +383,79 @@ impl Store {
         let next = revisions.last().filter(|_| more).map(|r| r.revision);
         Ok(HistoryPage { revisions, next })
     }
+}
+
+async fn apply(
+    tx: &mut sqlx::PgConnection,
+    actor: &str,
+    intents: &[Intent],
+    review: &Preview,
+    key: &str,
+    reason: &str,
+) -> Result<Receipt> {
+    // Request retries serialize separately from the single-bigint recipient locks.
+    sqlx::query("SELECT pg_advisory_xact_lock(1196904773, hashtext($1))")
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(previous) = receipt(tx, key).await? {
+        if previous.digest != review.digest || previous.reason != reason {
+            return Err("request ID already belongs to a different review or reason".into());
+        }
+        return Ok(previous);
+    }
+    let entries = ordered(intents)?;
+    // Insert new identities in recipient order, then use the exact key used by dispatch.
+    // Stub identities and the entire batch roll back together on a conflict.
+    let ids: Vec<_> = entries.keys().map(|id| id.to_vec()).collect();
+    sqlx::query("INSERT INTO gwad.gateways(recipient) SELECT id FROM unnest($1::bytea[]) AS incoming(id) ORDER BY id ON CONFLICT DO NOTHING")
+        .bind(&ids).execute(&mut *tx).await?;
+    let locks:Vec<bool>=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(g.id) FROM gwad.gateways g WHERE recipient=ANY($1) ORDER BY recipient")
+        .bind(&ids).fetch_all(&mut *tx).await?;
+    if locks.len() != entries.len() || locks.contains(&false) {
+        return Err("gateway busy; review again when its dispatch finishes".into());
+    }
+    // Submissions and admissions hold KEY SHARE so wake-up clock updates can proceed.
+    // Inventory needs UPDATE to fence both until its review and revisions commit.
+    sqlx::query(
+        "SELECT id FROM gwad.gateways WHERE recipient=ANY($1) ORDER BY recipient FOR UPDATE",
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+    let fresh = preview(tx, &entries).await?;
+    if fresh != *review {
+        return Err(
+            "inventory, pending reads or provisioned identity changed; preview again".into(),
+        );
+    }
+    sqlx::query(
+        "INSERT INTO gwad.inventory_receipts(request_id,digest,actor,reason,changes)
+        VALUES ($1,$2,$3,$4,$5::text::jsonb)",
+    )
+    .bind(key)
+    .bind(&review.digest)
+    .bind(actor)
+    .bind(reason)
+    .bind(serde_json::to_string(&review.changes)?)
+    .execute(&mut *tx)
+    .await?;
+    for change in &fresh.changes {
+        if change.before.as_ref() == Some(&change.after) {
+            continue;
+        }
+        let r = &change.after;
+        let id = parse_recipient(&r.recipient)?;
+        sqlx::query("WITH added AS (
+            INSERT INTO gwad.gateway_revisions(gateway_id,revision,active,name,bundle,callback,wakeup,peer_pin,request_id)
+            SELECT g.id,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9 FROM gwad.gateways g WHERE g.recipient=$1
+            RETURNING gateway_id,revision)
+            UPDATE gwad.gateways g SET current_revision=added.revision,name_key=$10 FROM added WHERE g.id=added.gateway_id")
+            .bind(id.as_slice()).bind(r.revision).bind(r.active).bind(&r.route.name).bind(&r.route.bundle)
+            .bind(r.route.callback.to_string()).bind(r.route.wakeup.to_string()).bind(&r.route.pin).bind(key)
+            .bind(r.route.name.trim().to_lowercase()).execute(&mut *tx).await?;
+    }
+    Ok(receipt(tx, key).await?.ok_or("missing inventory receipt")?)
 }
 
 #[cfg(test)]
