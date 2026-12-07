@@ -23,7 +23,7 @@ oauth = ["dep:base64", "dep:openidconnect", "dep:reqwest", "dep:rustls", "dep:se
 axum.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
-base64 = { version = "0.22", optional = true }
+base64 = { version = "0.23", optional = true }
 openidconnect = { version = "4.1", default-features = false, optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
