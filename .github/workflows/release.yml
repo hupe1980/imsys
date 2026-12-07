@@ -106,9 +106,10 @@ jobs:
           provenance: mode=max
       - name: Write the image's SBOM for the release
         run: |
+          # One platform: buildx reports its SBOM directly, not per platform.
           docker buildx imagetools inspect "$IMAGE@${{ steps.build.outputs.digest }}" \
-            --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > imsys-gwad.spdx.json
-          test -s imsys-gwad.spdx.json
+            --format '{{ json .SBOM.SPDX }}' > imsys-gwad.spdx.json
+          jq -e '.spdxVersion == "SPDX-2.3" and (.packages | length) > 0' imsys-gwad.spdx.json
       # BSI TR-03183-2 v2.1 asks for CycloneDX 1.6 or SPDX 3.0.1; BuildKit writes
       # SPDX 2.3. The CycloneDX document describes gwad from the lockfile's graph,
       # without build-time dependencies, which ship in no binary.
