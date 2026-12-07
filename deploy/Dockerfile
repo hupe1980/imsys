@@ -14,7 +14,7 @@ COPY schemas /src/schemas
 COPY web/desk ./
 RUN npm run build
 
-FROM rust:1.94-bookworm AS gwad
+FROM rust:1.99-bookworm AS gwad
 WORKDIR /src
 COPY . .
 RUN cargo build --locked --release -p gwad \
