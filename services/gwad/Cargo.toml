@@ -35,6 +35,5 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [dev-dependencies]
 smgw-wan = { workspace = true, features = ["transport", "cms"] }
-xtask = { path = "../../xtask" }
 openssl.workspace = true
 tempfile.workspace = true

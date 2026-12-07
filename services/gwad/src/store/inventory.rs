@@ -482,6 +482,7 @@ mod tests {
             assert!(result.success());
             return Ok(());
         };
+        let url = crate::store::isolated_database(&url).await?;
         let mut a = Store::connect(&url).await?;
         let mut b = Store::connect(&url).await?;
         a.init().await?;

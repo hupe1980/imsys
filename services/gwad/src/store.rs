@@ -116,7 +116,7 @@ fn options(url: &str) -> Result<PgConnectOptions> {
     ]))
 }
 
-/// A client reference already names a read with other content (conventions REF-4).
+/// A client reference already names an order with other content (conventions REF-4).
 #[derive(Debug)]
 pub struct Reused;
 
@@ -495,6 +495,35 @@ impl Worker {
         self.attempt = None;
         Ok(())
     }
+}
+
+/// A fresh database on the test server. Tests that dispatch take advisory
+/// locks on gateway ids, which are per database; sharing one would let a test
+/// see another's gateway as busy.
+#[cfg(test)]
+pub(crate) async fn isolated_database(url: &str) -> Result<String> {
+    let mut admin = PgConnection::connect_with(&options(url)?).await?;
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis();
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("gwad_test_{}_{next}_{nonce}", std::process::id());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&mut admin)
+        .await?;
+    let (base, query) = url
+        .split_once('?')
+        .map_or((url, None), |(b, q)| (b, Some(q)));
+    let server = base
+        .rsplit_once('/')
+        .filter(|(server, _)| !server.ends_with('/'))
+        .ok_or("expected a database name in the test URL")?
+        .0;
+    Ok(match query {
+        Some(query) => format!("{server}/{name}?{query}"),
+        None => format!("{server}/{name}"),
+    })
 }
 
 #[cfg(test)]

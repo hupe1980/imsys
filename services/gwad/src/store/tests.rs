@@ -72,6 +72,7 @@ async fn postgres_contract() -> Result<()> {
         assert!(status.success(), "PostgreSQL contract test failed");
         return Ok(());
     };
+    let url = super::isolated_database(&url).await?;
     let mut a = Store::connect(&url).await?;
     let mut b = Store::connect(&url).await?;
     let (ia, ib) = tokio::join!(a.init(), b.init());

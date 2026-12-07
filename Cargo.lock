@@ -1268,7 +1268,6 @@ dependencies = [
  "tokio",
  "tower",
  "url",
- "xtask",
 ]
 
 [[package]]
