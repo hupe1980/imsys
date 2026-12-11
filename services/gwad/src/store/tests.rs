@@ -1,4 +1,5 @@
 mod accounts;
+mod management;
 mod receipts;
 mod workforce;
 use super::*;
@@ -25,7 +26,7 @@ pub(crate) async fn refuse_events(db: &mut PgConnection, job: i64, on: bool) -> 
         format!(
             "CREATE FUNCTION gwad.{name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
              CREATE TRIGGER {name} BEFORE INSERT ON gwad.outbox FOR EACH ROW
-             WHEN (NEW.id LIKE 'order-{job}-%') EXECUTE FUNCTION gwad.{name}();"
+             WHEN (NEW.data->>'order' = '{job}') EXECUTE FUNCTION gwad.{name}();"
         )
     } else {
         format!("DROP TRIGGER {name} ON gwad.outbox; DROP FUNCTION gwad.{name}();")
@@ -359,7 +360,7 @@ async fn rollover_contract(
     assert_eq!(next, y?);
     assert_eq!(
         (next.predecessor, next.recipient, next.window, next.pin),
-        (Some(original.id), recipient, window, new_pin)
+        (Some(original.id), recipient, Some(window), new_pin)
     );
     let retired = a
         .submit(&key, recipient, Some(1), Kind::Historic, window)

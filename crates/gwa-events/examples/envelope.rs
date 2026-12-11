@@ -26,7 +26,7 @@ fn main() -> Result<(), Refusal> {
     let sent = envelope::build(
         DELIVERY_ACCEPTED,
         &Envelope {
-            id: "order-42-accepted",
+            id: "0193a1b2-0001-7e4f-8a9b-0c1d2e3f4a5b",
             source: "https://gwa.example/tenants/lab/imsys",
             time: "2026-11-30T09:46:00Z",
             partitionkey: "DE0001234567890123456789012345678",

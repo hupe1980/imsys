@@ -1,6 +1,5 @@
 //! Receipt execution under the same physical recipient lock as one-shot orders and rollover.
 use super::{Result, Store, Worker, access};
-use smgw_wan::transport::Answer;
 use sqlx::{Connection, PgConnection, Postgres, Row, Transaction};
 use std::{io, time::Duration};
 
@@ -101,10 +100,10 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) async fn guard_exchange(
+    pub(crate) async fn guard_exchange<T>(
         &mut self,
-        exchange: impl Future<Output = io::Result<Answer>>,
-    ) -> Result<io::Result<Answer>> {
+        exchange: impl Future<Output = io::Result<T>>,
+    ) -> Result<io::Result<T>> {
         tokio::pin!(exchange);
         loop {
             tokio::select! {
@@ -145,7 +144,7 @@ impl Worker {
         let attempts: i32 = row.try_get("attempts")?;
         let reason = match row.try_get::<&str, _>("job_state")? {
             "superseded" => Some(("closed", "superseded")),
-            "accepted" | "failed" => Some(("closed", "external_completion")),
+            "accepted" | "completed" | "failed" => Some(("closed", "external_completion")),
             _ if row.try_get("expired")? => Some(("stopped", "expired")),
             _ if attempts >= 3 => Some(("stopped", "attempts_exhausted")),
             _ if !grant => Some(("stopped", "authority_changed")),
@@ -229,20 +228,23 @@ impl Worker {
         Ok(None)
     }
 
-    pub(crate) async fn transient_failure(&mut self) -> Result<()> {
+    /// End a failed attempt. An answer the desk cannot use (`invalid_answer`)
+    /// stops the receipt, since the gateway would repeat it; anything else retries.
+    pub(crate) async fn failed_attempt(&mut self, invalid_answer: bool) -> Result<()> {
         let number = self.receipt.ok_or("missing dispatch receipt")?;
         let timestamp = self.attempt.ok_or("missing dispatch reservation")?;
         let update = sqlx::query(
             "UPDATE gwad.dispatch_receipts SET
-            state=CASE WHEN attempts>=3 OR expires_at<=statement_timestamp() THEN 'stopped' ELSE 'retry_wait' END,
-            reason=CASE WHEN attempts>=3 THEN 'attempts_exhausted' WHEN expires_at<=statement_timestamp() THEN 'expired' ELSE 'transport_unavailable' END,
-            next_eligible_at=CASE WHEN attempts<3 AND expires_at>statement_timestamp() THEN
+            state=CASE WHEN $4 OR attempts>=3 OR expires_at<=statement_timestamp() THEN 'stopped' ELSE 'retry_wait' END,
+            reason=CASE WHEN $4 THEN 'invalid_answer' WHEN attempts>=3 THEN 'attempts_exhausted' WHEN expires_at<=statement_timestamp() THEN 'expired' ELSE 'transport_unavailable' END,
+            next_eligible_at=CASE WHEN NOT $4 AND attempts<3 AND expires_at>statement_timestamp() THEN
                 LEAST(expires_at,statement_timestamp()+CASE WHEN attempts=1 THEN interval '5s' ELSE interval '30s' END) END
             WHERE job_id=$1 AND number=$2 AND last_wakeup=$3 AND state='running'",
         )
         .bind(self.id)
         .bind(number)
         .bind(timestamp)
+        .bind(invalid_answer)
         .execute(&mut self.store.db)
         .await?;
         if update.rows_affected() != 1 {

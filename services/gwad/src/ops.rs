@@ -61,6 +61,11 @@ struct BuildLabels {
     version: &'static str,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct StateLabels {
+    state: &'static str,
+}
+
 type Latency = Family<RouteLabels, Histogram, fn() -> Histogram>;
 
 /// The desk's probes and metric registry.
@@ -74,6 +79,10 @@ pub(crate) struct Ops {
     database_up: Gauge,
     receipts_open: Gauge,
     undelivered: Family<SubscriberLabels, Gauge>,
+    gateways: Family<StateLabels, Gauge>,
+    unsynchronized: Gauge,
+    silent: Gauge,
+    alarms: Gauge,
     authentications: Family<AuthenticationLabels, Counter>,
     /// One database check at a time: concurrent probes and scrapes reuse the
     /// last result, so a flood on this listener cannot drain the pool that
@@ -133,6 +142,30 @@ impl Ops {
             "Events a configured subscriber has not acknowledged",
             undelivered.clone(),
         );
+        let gateways = Family::<StateLabels, Gauge>::default();
+        registry.register(
+            "gateways",
+            "Commissioned gateways, active or retired",
+            gateways.clone(),
+        );
+        let unsynchronized: Gauge = Gauge::default();
+        registry.register(
+            "gateways_clock_unsynchronized",
+            "Active gateways whose last state read reported an invalid clock",
+            unsynchronized.clone(),
+        );
+        let silent: Gauge = Gauge::default();
+        registry.register(
+            "gateways_silent",
+            "Active gateways that have not answered an order for 24 hours, or never",
+            silent.clone(),
+        );
+        let alarms: Gauge = Gauge::default();
+        registry.register(
+            "alarms_open",
+            "Gateway alarms nobody has acknowledged",
+            alarms.clone(),
+        );
         let authentications = Family::<AuthenticationLabels, Counter>::default();
         registry.register(
             "authentications",
@@ -148,6 +181,10 @@ impl Ops {
             database_up,
             receipts_open,
             undelivered,
+            gateways,
+            unsynchronized,
+            silent,
+            alarms,
             authentications,
             checking: tokio::sync::Mutex::new(()),
         })
@@ -191,13 +228,31 @@ impl Ops {
             .bind(&self.subscribers)
             .fetch_all(&self.pool)
             .await?;
-            Ok::<_, sqlx::Error>((open, undelivered))
+            let fleet: (i64, i64, i64, i64, i64) = sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE r.active), count(*) FILTER (WHERE NOT r.active),
+                   count(*) FILTER (WHERE r.active AND s.state->'clock'->>'synchronized'='false'),
+                   count(*) FILTER (WHERE r.active AND (g.last_contact IS NULL OR g.last_contact < statement_timestamp()-interval '24 hours')),
+                   (SELECT count(*) FROM gwad.alarms WHERE acknowledged_at IS NULL)
+                 FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
+                 LEFT JOIN gwad.gateway_state s ON s.gateway_id=g.id",
+            )
+            .fetch_one(&self.pool)
+            .await?;
+            Ok::<_, sqlx::Error>((open, undelivered, fleet))
         })
         .await;
         match counts {
-            Ok(Ok((open, undelivered))) => {
+            Ok(Ok((open, undelivered, (active, retired, unsynchronized, silent, alarms)))) => {
                 self.database_up.set(1);
                 self.receipts_open.set(open);
+                for (state, count) in [("active", active), ("retired", retired)] {
+                    self.gateways
+                        .get_or_create(&StateLabels { state })
+                        .set(count);
+                }
+                self.unsynchronized.set(unsynchronized);
+                self.silent.set(silent);
+                self.alarms.set(alarms);
                 for (subscriber, count) in undelivered {
                     self.undelivered
                         .get_or_create(&SubscriberLabels { subscriber })

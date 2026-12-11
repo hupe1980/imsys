@@ -10,21 +10,23 @@
   <title>{{ doc_title }}</title>
   <meta name="description" content="{{ description }}">
   <meta name="theme-color" content="#f6f7f4">
+  <meta name="robots" content="max-image-preview:large">
   <link rel="canonical" href="{{ current_url | safe }}">
+  <link rel="alternate" type="text/plain" href="{{ prefix }}llms.txt" title="llms.txt">
   <link rel="icon" href="{{ prefix }}favicon.png" type="image/png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="{{ get_url(path='social.png') | safe }}">
-  <meta name="twitter:image:alt" content="Smart meter gateway channels in Rust, with a simulated active power reading of 1250 watts.">
+  <meta name="twitter:image:alt" content="{{ config.extra.social_alt }}">
   <meta property="og:image" content="{{ get_url(path='social.png') | safe }}">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Smart meter gateway channels in Rust, with a simulated active power reading of 1250 watts.">
+  <meta property="og:image:alt" content="{{ config.extra.social_alt }}">
   <meta property="og:type" content="{% if page %}article{% else %}website{% endif %}">
   <meta property="og:title" content="{{ doc_title }}">
   <meta property="og:site_name" content="{{ config.title }}">
   <meta property="og:description" content="{{ description }}">
   <meta property="og:url" content="{{ current_url | safe }}">
-  <meta property="og:locale" content="en">
+  <meta property="og:locale" content="en_US">
   <meta name="twitter:title" content="{{ doc_title }}">
   <meta name="twitter:description" content="{{ description }}">
   {% set home_url = get_url(path='') %}{% set guide_url = get_url(path='guide/') %}
@@ -40,8 +42,14 @@
           "codeRepository": {{ config.extra.repo | json_encode | safe }},
           "programmingLanguage": "Rust",
           "license": ["https://opensource.org/licenses/MIT", "https://www.apache.org/licenses/LICENSE-2.0"],
-          "keywords": ["smart meter gateway", "SMGW", "gateway administration", "BSI TR-03109", "metering point operator", "Rust"],
+          "keywords": ["smart meter gateway", "SMGW", "gateway administrator", "Smart-Meter-Gateway-Administrator", "GWA", "BSI TR-03109", "iMSys", "Messstellenbetreiber", "WAN-API", "Rust"],
           "inLanguage": "en"
+        },
+        {
+          "@type": "FAQPage",
+          "mainEntity": [{% for item in config.extra.faq %}
+            {"@type": "Question", "name": {{ item.q | json_encode | safe }}, "acceptedAnswer": {"@type": "Answer", "text": {{ item.a | json_encode | safe }}}}{% if not loop.last %},{% endif %}{% endfor %}
+          ]
         }{% else %}{
           "@type": "{% if page %}TechArticle{% else %}CollectionPage{% endif %}",
           "headline": {{ doc_title | json_encode | safe }},

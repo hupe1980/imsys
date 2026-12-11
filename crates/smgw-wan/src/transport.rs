@@ -1,10 +1,12 @@
 //! The loopback management transport both sides of the WAN share: commissioned
 //! credential bundles, the gateway's callback after a signed wake-up, and the
-//! bounded HTTP/1.1 framing of delivery orders and INFO-REPORT posts.
+//! bounded HTTP/1.1 framing of delivery orders, state reads and INFO-REPORT
+//! posts.
 //!
 //! Every message has a fixed length (no chunking, no content coding) and a
 //! bounded head and body. A deadline belongs to the caller.
 
+use crate::device_info::XML_MEDIA_TYPE;
 use crate::invalid;
 use crate::trigger::{MAX_BYTES, MEDIA_TYPE, Refusal, Trigger};
 use openssl::x509::X509;
@@ -109,6 +111,9 @@ pub enum Answer {
 pub enum Incoming {
     /// A delivery order.
     Order(Trigger),
+    /// A `GET` of one of the gateway's own objects, by path and query. The
+    /// administrator may send another request after the answer.
+    Read(String),
     /// A well-framed request whose operation or XML the gateway refuses.
     Malformed,
 }
@@ -275,10 +280,49 @@ pub async fn send_order(
     }
 }
 
-/// Gateway: read one order from its administrator. Bad framing is an error;
-/// a framed request that is not a delivery order is `Malformed`.
+/// Administrator: read one object, at most `max` bytes, and leave the stream
+/// open for the next request.
+pub async fn get_object(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    path: &str,
+    max: usize,
+) -> io::Result<Result<Vec<u8>, Refusal>> {
+    if !path.starts_with('/') || !path.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(invalid("invalid object path"));
+    }
+    let head =
+        format!("GET {path} HTTP/1.1\r\nHost: smgw.test\r\nAccept: {XML_MEDIA_TYPE}\r\n\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    stream.flush().await?;
+    let answer = read_message(stream, false, max).await?;
+    let kind = answer.content_type.as_deref();
+    match answer.code {
+        Some(200) if kind == Some(XML_MEDIA_TYPE.as_bytes()) => Ok(Ok(answer.body)),
+        Some(400..=599) if kind == Some(MEDIA_TYPE.as_bytes()) => {
+            Refusal::parse(&answer.body).map(Err)
+        }
+        _ => Err(invalid("unexpected answer to an object read")),
+    }
+}
+
+/// Gateway: answer an [`Incoming::Read`] and keep the stream open.
+pub async fn write_object(stream: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {XML_MEDIA_TYPE}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await
+}
+
+/// Gateway: read one request from its administrator. Bad framing is an error;
+/// a framed request that is neither a delivery order nor a read is `Malformed`.
 pub async fn read_order(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Incoming> {
     let message = read_message(stream, true, MAX_BYTES).await?;
+    if message.method.as_deref() == Some("GET") && message.body.is_empty() {
+        return Ok(message.path.map_or(Incoming::Malformed, Incoming::Read));
+    }
     if message.content_type.as_deref() != Some(MEDIA_TYPE.as_bytes()) {
         return Ok(Incoming::Malformed);
     }

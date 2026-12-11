@@ -9,14 +9,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List delivery orders in the employee's assignments, newest first
-         * @description Orders the caller may see, newest first, 50 per page. Filter by `state`, by the latest receipt's `dispatch_state`, or by gateway `recipient`. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts.
+         * List orders in the employee's assignments, newest first
+         * @description Orders the caller may see, newest first, 50 per page. Filter by `kind`, by `state`, by the latest receipt's `dispatch_state`, or by gateway `recipient`. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts.
          */
         get: operations["listOrders"];
         put?: never;
         /**
-         * Order a commissioned gateway to deliver to its EMT
-         * @description Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.
+         * Order a commissioned gateway to deliver or to report its state
+         * @description Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.
          */
         post: operations["submitOrder"];
         delete?: never;
@@ -111,7 +111,7 @@ export interface paths {
         };
         /**
          * Search the gateways in the employee's assignments
-         * @description Gateways the caller may see, ordered by name, 50 per page. `search` matches the start of a name or an exact recipient. Pass `next` as `after` for the next page. Call `get_gateway` for one gateway's history and installation.
+         * @description Gateways the caller may see, ordered by name, 50 per page, with their last contact, clock, firmware and open alarms. `search` matches the start of a name or an exact recipient; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported.
          */
         get: operations["listGateways"];
         put?: never;
@@ -134,6 +134,86 @@ export interface paths {
          * @description One gateway: its name, active revision and certificate pin, its revision history, and the metering point and units bound to it.
          */
         get: operations["getGateway"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/gateways/{recipient}/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show what a gateway last reported about itself, and its alarms
+         * @description Last contact, firmware, clock, security module, firmware update and visible meters from the latest completed `state` order, with the time they were read, and the gateway's alarms. It does not contact the gateway.
+         */
+        get: operations["getGatewayState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/gateways/{recipient}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a gateway's stored log entries, newest first
+         * @description Entries that `system_log` and `calibration_log` orders fetched, 100 per page. `search` matches the start of an event code or any part of an argument. Pass `next` as `before` for older entries. The consumer log is never read.
+         */
+        get: operations["listGatewayLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/alarms/{id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close an alarm with a note
+         * @description Records the employee, the time and the note. Acknowledging it again changes nothing. A dispatcher does this; a platform account cannot.
+         */
+        post: operations["acknowledgeAlarm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Follow the desk's events without a webhook
+         * @description Events after `cursor` in commit order. The caller gets the events of the gateways its grant covers; erasure events name no gateway and need a grant for the whole fleet. Keep `next_cursor` once the page is processed. `410` means the desk no longer holds the cursor's event, because it expired after a week or its household was erased: read the gateways again and start without a cursor.
+         */
+        get: operations["listEvents"];
         put?: never;
         post?: never;
         delete?: never;
@@ -203,9 +283,9 @@ export interface components {
             kind: components["schemas"]["OrderKind"];
             /**
              * Format: int64
-             * @description Start of the first quarter-hour, in Unix seconds.
+             * @description Start of the first quarter-hour, in Unix seconds. Required for `historic` and `on_demand`, refused for the other kinds.
              */
-            window_start: number;
+            window_start?: number;
         };
         DispatchDecision: {
             /**
@@ -220,26 +300,26 @@ export interface components {
             revision: number;
         };
         /**
-         * @description `historic`: the gateway exports the three quarter-hours from its profile history (FA.DoReqExportHistoricMeterReadings). `on_demand`: it delivers the current reading now (FA.DoOnDemandDelivery).
+         * @description Deliveries to the EMT: `historic` exports three quarter-hours from the profile history (FA.DoReqExportHistoricMeterReadings), `on_demand` sends the current reading (FA.DoOnDemandDelivery). Reads by the administrator: `state` (device, clock, security module, firmware update, visible meters), `system_log` and `calibration_log` (entries newer than the desk holds). No kind reads the consumer log or a meter value.
          * @enum {string}
          */
-        OrderKind: "historic" | "on_demand";
+        OrderKind: "historic" | "on_demand" | "state" | "system_log" | "calibration_log";
         Order: {
             id: string;
             /**
-             * @description `accepted`: the gateway took the order and delivers to its EMT. `failed`: it refused; `failure` and `refusal` say why.
+             * @description `accepted`: the gateway took a delivery and sends to its EMT. `completed`: the desk holds what it read. `failed`: the gateway refused; `failure` and `refusal` say why.
              * @enum {string}
              */
-            state: "pending" | "accepted" | "failed" | "superseded";
+            state: "pending" | "accepted" | "completed" | "failed" | "superseded";
             /** @description The gateway recipient. */
             recipient: string;
             /** @description SHA-256 of the gateway certificate the order is bound to. */
             pin: string;
             /**
              * Format: int64
-             * @description Start of the first quarter-hour, in Unix seconds. For an on-demand order its UTC day is the meter reading date.
+             * @description Start of the first quarter-hour, in Unix seconds. For an on-demand order its UTC day is the meter reading date. Null for an order that reads the gateway.
              */
-            window_start: number;
+            window_start: number | null;
             /** Format: int64 */
             revision: number;
             /** @description The submitter's reference; a successor keeps its predecessor's. The outcome event carries it. */
@@ -292,12 +372,15 @@ export interface components {
         OrderSummary: {
             id: string;
             /** @enum {string} */
-            state: "pending" | "accepted" | "failed" | "superseded";
+            state: "pending" | "accepted" | "completed" | "failed" | "superseded";
             kind: components["schemas"]["OrderKind"];
             /** @description The gateway recipient. */
             recipient: string;
-            /** Format: int64 */
-            window_start: number;
+            /**
+             * Format: int64
+             * @description Null for an order that reads the gateway.
+             */
+            window_start: number | null;
             /** Format: int64 */
             revision: number;
             /** @description The gateway's current revision differs from the order's. */
@@ -327,7 +410,7 @@ export interface components {
             /** Format: int64 */
             expires_at: number;
             next_eligible_at: number | null;
-            /** @description Why a receipt stopped: `target_changed`, `authority_changed`, `expired`, … */
+            /** @description Why a receipt stopped: `target_changed`, `authority_changed`, `expired`, `invalid_answer` (a read the desk could not accept; it stored nothing), … */
             reason: string | null;
             /** Format: uri-reference */
             monitor: string;
@@ -341,6 +424,15 @@ export interface components {
             /** Format: int64 */
             revision: number;
             active: boolean;
+            /**
+             * Format: date-time
+             * @description When it last answered an order, whatever the answer.
+             */
+            last_contact: string | null;
+            /** @description What it last said about its clock; null before its first state read. */
+            clock_synchronized: boolean | null;
+            firmware: string | null;
+            open_alarms: number;
         };
         GatewayPage: {
             gateways: components["schemas"]["GatewaySummary"][];
@@ -388,6 +480,122 @@ export interface components {
             /** @description Send as `X-CSRF-Token` on writes in a workforce session. */
             csrf: string | null;
         };
+        /** @description A cause raises no second alarm until the first is acknowledged. */
+        Alarm: {
+            id: string;
+            /**
+             * @description `clock`: the gateway reported its time as invalid. The logs: an entry whose code the operator watches (`GWAD_ALARM_EVENTS`).
+             * @enum {string}
+             */
+            source: "clock" | "system_log" | "calibration_log";
+            /** @description The log entry's code as VENDOR.EVENT.SUB. */
+            code: string | null;
+            /**
+             * Format: int64
+             * @description The log entry's number.
+             */
+            sequence: number | null;
+            /** Format: date-time */
+            occurred_at: string;
+            /** Format: date-time */
+            raised_at: string;
+            acknowledged_by: string | null;
+            /** Format: date-time */
+            acknowledged_at: string | null;
+            /** @description What the employee did. Erasing the household clears it. */
+            note: string | null;
+        };
+        GatewayState: {
+            recipient: string;
+            /** @description DIN 43863-5, such as ETST0000000001. */
+            identification: string;
+            /**
+             * Format: date-time
+             * @description When it last answered an order, whatever the answer.
+             */
+            last_contact: string | null;
+            /**
+             * Format: date-time
+             * @description When `state` was read; null before the first state order completes.
+             */
+            read_at: string | null;
+            /** @description The state order that read it. */
+            order: string | null;
+            state: components["schemas"]["ReportedState"] | null;
+            /** @description Open alarms first, then the latest acknowledged. */
+            alarms: components["schemas"]["Alarm"][];
+        };
+        /** @description What the gateway reported in one read, all or nothing. */
+        ReportedState: {
+            manufacturer: string;
+            firmware: string;
+            clock: {
+                synchronized: boolean;
+                /**
+                 * Format: date-time
+                 * @description The gateway's time when it answered.
+                 */
+                current_time: string;
+                /** Format: date-time */
+                last_sync?: string;
+            };
+            /** @description Key references, never key material. */
+            security_module: {
+                root_certificates: number[];
+                administrator_keys: number[];
+                external_authentication?: boolean;
+            };
+            /** @description The update process as the gateway names it, such as `idle`. */
+            firmware_update: string;
+            /** @description Visible wM-Bus meters by FLAG and serial. Absent once the household was erased. */
+            meters?: {
+                identification: string;
+                /** Format: date-time */
+                last_seen: string;
+            }[];
+        };
+        LogPage: {
+            entries: {
+                /**
+                 * Format: int64
+                 * @description The gateway's own number. A gap means its log overflowed before the desk read it.
+                 */
+                sequence: number;
+                /** Format: date-time */
+                at: string;
+                /** @description VENDOR.EVENT.SUB */
+                code: string;
+                repetitions: number | null;
+                arguments: string[];
+            }[];
+            /** Format: int64 */
+            next: number | null;
+        };
+        Acknowledgement: {
+            /** @description What was done about it. */
+            note: string;
+        };
+        EventPage: {
+            /** @description CloudEvents 1.0 in structured mode, as the webhooks deliver them. */
+            items: ({
+                /** @constant */
+                specversion: "1.0";
+                /** Format: uuid */
+                id: string;
+                source: string;
+                type: string;
+                /** Format: date-time */
+                time: string;
+                dataschema: string;
+                data: {
+                    [key: string]: unknown;
+                };
+            } & {
+                [key: string]: unknown;
+            })[];
+            /** @description Pass as `cursor` next time. Null only when there has been no event yet. */
+            next_cursor: string | null;
+        };
     };
     responses: {
         /** @description A malformed parameter or body */
@@ -410,7 +618,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description A viewer tried to write, a platform account tried to dispatch or supersede, or a workforce write lacks its CSRF token */
+        /** @description A viewer tried to write, a platform account tried anything but placing an order, or a workforce write lacks its CSRF token */
         Forbidden: {
             headers: {
                 [name: string]: unknown;
@@ -481,7 +689,8 @@ export interface operations {
     listOrders: {
         parameters: {
             query?: {
-                state?: "pending" | "accepted" | "failed" | "superseded";
+                kind?: components["schemas"]["OrderKind"];
+                state?: "pending" | "accepted" | "completed" | "failed" | "superseded";
                 /** @description The latest receipt's state. */
                 dispatch_state?: "queued" | "running" | "retry_wait" | "completed" | "stopped" | "closed";
                 recipient?: string;
@@ -748,6 +957,14 @@ export interface operations {
                 /** @description A gateway name or recipient. */
                 search?: string;
                 status?: "active" | "retired";
+                /** @description Only gateways that last answered an order before this instant, or never. */
+                contact_before?: string;
+                /** @description Only gateways whose last state read reported an invalid clock. */
+                clock?: "unsynchronized";
+                /** @description Only gateways that last reported exactly this firmware version. */
+                firmware?: string;
+                /** @description Only gateways with an alarm nobody has acknowledged. */
+                alarm?: "open";
                 /** @description Cursor from `next`. */
                 after?: string;
             };
@@ -800,6 +1017,139 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["Busy"];
+            503: components["responses"]["Unavailable"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    getGatewayState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The gateway recipient: 18 hexadecimal digits. */
+                recipient: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayState"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["Busy"];
+            503: components["responses"]["Unavailable"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    listGatewayLog: {
+        parameters: {
+            query?: {
+                log?: "system" | "calibration";
+                search?: string;
+                /** @description Cursor from `next`. */
+                before?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The gateway recipient: 18 hexadecimal digits. */
+                recipient: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of log entries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["Busy"];
+            503: components["responses"]["Unavailable"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    acknowledgeAlarm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Acknowledgement"];
+            };
+        };
+        responses: {
+            /** @description The alarm is closed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["Busy"];
+            503: components["responses"]["Unavailable"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    listEvents: {
+        parameters: {
+            query?: {
+                /** @description The `id` of the last event processed. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of events; empty when there is none yet */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description The desk no longer holds this event */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             429: components["responses"]["Busy"];
             503: components["responses"]["Unavailable"];
             504: components["responses"]["Timeout"];

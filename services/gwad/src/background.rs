@@ -1,7 +1,7 @@
 //! Bounded execution of operator-approved orders on the process's commissioned callbacks.
 use super::{
     Result, commissioned,
-    store::{Candidate, Store, Worker},
+    store::{Candidate, Store, Worker, management},
 };
 use smgw_wan::gwa::CallbackListener;
 use std::{
@@ -69,11 +69,19 @@ async fn execute(mut worker: Worker, listeners: Listeners) -> Result<()> {
         return Ok(());
     };
     let (route, gateway) = target.ok_or("receipt reserved without a commissioned target")?;
-    let order = job.kind.order(job.window)?;
-    let exchange = gateway.order(&listeners[&route.callback], route.wakeup, timestamp, &order);
+    let from = worker.log_start(job.kind).await?;
+    let exchange = gateway.exchange(
+        &listeners[&route.callback],
+        route.wakeup,
+        timestamp,
+        async |tls| management::exchange(tls, &job, from).await,
+    );
     match worker.guard_exchange(exchange).await? {
-        Ok(answer) => worker.finish(answer).await,
-        Err(_) => worker.transient_failure().await,
+        Ok(outcome) => worker.finish(outcome).await,
+        Err(error) => {
+            let invalid = !job.kind.delivers() && error.kind() == io::ErrorKind::InvalidData;
+            worker.failed_attempt(invalid).await
+        }
     }
 }
 

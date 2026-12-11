@@ -66,4 +66,4 @@ Page a log with `LogQuery { from_index, count }`: up to 2,000 entries per answer
 
 Each decoder refuses a body over the object's bound (16 KiB to 4 MiB), a DTD, an unknown namespace or element, and any logical device other than the commissioned one. No object carries a meter value. The consumer log (`0000636203ff`) has no path: it belongs to the consumer, never the administrator (PP-0073 FDP_ACF.1.4).
 
-`gwad` orders deliveries only. To read state from your own administrator, run the request on the gateway's callback with `CommissionedGateway::exchange` ([build your own administrator](../service-kit/#order-a-delivery)). [State API](../../api/smgw_wan/state/index.html)
+`gwad` reads these objects with a `state`, `system_log` or `calibration_log` order and shows them on the [gateway's page](../services/#read-a-gateway-s-state-and-logs). In your own administrator, call [`management::read_state` and `read_log`](../service-kit/#read-state-and-logs). To answer them from a gateway or a simulator, `smgw_wan::encode` writes the same documents. [State API](../../api/smgw_wan/state/index.html)

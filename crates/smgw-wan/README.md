@@ -8,6 +8,8 @@
 | `export` | | The delivered content: gateway, meter channel, three-slot window and exact `coefficient × 10^scale` records, in a lab representation of the content TR-03109-1 v2.0 Annex 2 defines |
 | `device_info` | | Verify the device information a gateway reports against its commissioning |
 | `state` | | The gateway's own state: time sync, security module (key references only), firmware update, the wM-Bus meters it sees, and its system and calibration logs. Request paths and bounded decoders bound to the commissioned logical device. The consumer log has no path |
+| `encode` | | The same state objects, logs and device information written as WAN-API documents, for a gateway or a simulator |
+| `management` | `transport` | Read a gateway's whole state, or a log from a record number on, over its callback |
 | `transport` | `transport` | Credential bundles, pinned mutual TLS, the callback handshake and HTTP framing for orders and INFO-REPORT |
 | `gwa` | `transport` | The administrator's side: sign a wake-up, take the gateway's pinned callback on a shared listener and run an order or any exchange on it, within 12 seconds |
 | `emt` | `cms` | INFO-REPORT content: the gateway seals an export as CMS SignedData inside EnvelopedData, and the EMT opens it only from a commissioned gateway, directly or through a trusted relay |

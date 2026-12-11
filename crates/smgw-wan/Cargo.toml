@@ -1,6 +1,6 @@
 [package]
 name = "smgw-wan"
-description = "Smart meter gateway WAN side: BSI WAN-API 2.0.0 delivery orders, gateway state and device information, the administrator's wake-up and pinned callback, and INFO-REPORT sealing for the EMT"
+description = "Smart meter gateway WAN side: BSI WAN-API 2.0.0 delivery orders, gateway state and log reads, device information, the administrator's wake-up and pinned callback, and INFO-REPORT sealing for the EMT"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true

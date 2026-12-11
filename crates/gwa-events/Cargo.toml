@@ -7,7 +7,7 @@ edition.workspace = true
 # catalogue should not have to follow imsys' compiler.
 rust-version = "1.85"
 license.workspace = true
-description = "CloudEvents of the imsys GWA desk: type names, closed schema URIs, data classification, typed payloads and a strict envelope"
+description = "CloudEvents of the imsys GWA desk for deliveries, gateway state and alarms: type names, closed schema URIs, data classification, typed payloads and a strict envelope"
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
@@ -27,7 +27,7 @@ envelope = ["serde", "dep:cloudevents-kit", "dep:serde_json"]
 schema = []
 
 [dependencies]
-cloudevents-kit = { version = "0.1", default-features = false, features = ["json"], optional = true }
+cloudevents-kit = { version = "0.2", default-features = false, features = ["json"], optional = true }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
 serde_json = { version = "1", default-features = false, features = ["alloc"], optional = true }
 

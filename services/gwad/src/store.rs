@@ -4,12 +4,14 @@ mod dispatch;
 pub(crate) mod identity;
 pub(crate) mod installation;
 pub(crate) mod inventory;
-mod queue;
+pub(crate) mod management;
+pub(crate) mod queue;
 pub(crate) use dispatch::Candidate;
 pub(crate) mod receipts;
 mod rollover;
 
 use super::Result;
+use management::Outcome;
 use smgw_wan::{ProfileWindow, transport::Answer, trigger::Refusal};
 use sqlx::{
     Connection, PgConnection, Row,
@@ -25,7 +27,8 @@ pub struct Job {
     pub pin: [u8; 32],
     pub revision: i64,
     pub kind: Kind,
-    pub window: ProfileWindow,
+    /// The slots a delivery names; a read has none.
+    pub window: Option<ProfileWindow>,
     pub state: State,
     pub predecessor: Option<i64>,
     pub created_by: String,
@@ -38,20 +41,35 @@ pub struct Job {
     pub erased: bool,
 }
 
-/// What the gateway delivers to its EMT.
+/// What an order asks of the gateway: to deliver to its EMT, or to report on
+/// itself. None reads the consumer log or a meter value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// The three-slot window, exported from the profile's history.
     Historic,
     /// The current reading, delivered now (the window's first slot names the day).
     OnDemand,
+    /// Device, clock, security module, firmware update and visible meters.
+    State,
+    /// New system log entries.
+    SystemLog,
+    /// New calibration log entries.
+    CalibrationLog,
 }
 
 impl Kind {
+    /// The order makes the gateway deliver to its EMT.
+    pub fn delivers(self) -> bool {
+        matches!(self, Kind::Historic | Kind::OnDemand)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Historic => "historic",
             Kind::OnDemand => "on_demand",
+            Kind::State => "state",
+            Kind::SystemLog => "system_log",
+            Kind::CalibrationLog => "calibration_log",
         }
     }
 
@@ -59,16 +77,10 @@ impl Kind {
         match text {
             "historic" => Some(Kind::Historic),
             "on_demand" => Some(Kind::OnDemand),
+            "state" => Some(Kind::State),
+            "system_log" => Some(Kind::SystemLog),
+            "calibration_log" => Some(Kind::CalibrationLog),
             _ => None,
-        }
-    }
-
-    /// The WAN-API order for the lab gateway's one processing profile.
-    pub fn order(self, window: ProfileWindow) -> std::io::Result<smgw_wan::trigger::Trigger> {
-        use smgw_wan::trigger::{LAB_DEVICE, LAB_EMT, Trigger, lab_profile};
-        match self {
-            Kind::Historic => Ok(Trigger::historic(lab_profile(), window)),
-            Kind::OnDemand => Trigger::on_demand(LAB_DEVICE, LAB_EMT, window.first()),
         }
     }
 }
@@ -78,6 +90,8 @@ pub enum State {
     Pending,
     /// The gateway accepted the order and delivers to its EMT.
     Accepted,
+    /// The desk holds what it read.
+    Completed,
     /// The gateway refused the order.
     Failed(Refusal),
     Superseded {
@@ -146,7 +160,7 @@ async fn matching_submission(
     gateway_id: i64,
     revision: Option<i64>,
     kind: Kind,
-    window: ProfileWindow,
+    window: Option<ProfileWindow>,
 ) -> Result<Option<i64>> {
     let row = sqlx::query(
         "SELECT id,gateway_id,revision,kind,first_utc FROM gwad.jobs WHERE created_by=$1 AND request_key=$2",
@@ -157,7 +171,7 @@ async fn matching_submission(
     };
     let original_revision: i64 = row.try_get("revision")?;
     if row.try_get::<i64, _>("gateway_id")? != gateway_id
-        || row.try_get::<i64, _>("first_utc")? != window.first()
+        || row.try_get::<Option<i64>, _>("first_utc")? != window.map(|w| w.first())
         || row.try_get::<&str, _>("kind")? != kind.as_str()
         || revision.is_some_and(|r| r != original_revision)
     {
@@ -223,8 +237,12 @@ impl Store {
         recipient: [u8; 9],
         revision: Option<i64>,
         kind: Kind,
-        window: ProfileWindow,
+        window: impl Into<Option<ProfileWindow>>,
     ) -> Result<Job> {
+        let window = window.into();
+        if kind.delivers() != window.is_some() {
+            return Err("a delivery order names its window; state and log orders have none".into());
+        }
         if !valid_reference(key) {
             return Err(
                 "a client reference has 1 to 128 printable ASCII characters and no space at either end"
@@ -232,7 +250,7 @@ impl Store {
             );
         }
         // Events report instants in RFC 3339, which ends with year 9999.
-        if window.first() > 253_402_298_100 {
+        if window.is_some_and(|w| w.first() > 253_402_298_100) {
             return Err("the window must end by 9999-12-31T23:59:59Z".into());
         }
         let mut tx = self.db.begin().await?;
@@ -278,7 +296,7 @@ impl Store {
         .bind(key)
         .bind(gateway_id)
         .bind(revision)
-        .bind(window.first())
+        .bind(window.map(|w| w.first()))
         .bind(&self.actor)
         .bind(label)
         .bind(kind.as_str())
@@ -314,10 +332,14 @@ impl Store {
         .fetch_optional(&mut self.db)
         .await?
         .ok_or("unknown order ID")?;
-        let window = ProfileWindow::new(row.try_get("first_utc")?)?;
+        let window = row
+            .try_get::<Option<i64>, _>("first_utc")?
+            .map(ProfileWindow::new)
+            .transpose()?;
         let state = match row.try_get::<&str, _>("state")? {
             "pending" => State::Pending,
             "accepted" => State::Accepted,
+            "completed" => State::Completed,
             "failed" => State::Failed(row.try_get::<&str, _>("refusal")?.parse()?),
             "superseded" => State::Superseded {
                 successor: row.try_get("successor_id")?,
@@ -444,19 +466,21 @@ impl Worker {
         Ok(Some(now))
     }
 
-    pub async fn finish(&mut self, answer: Answer) -> Result<()> {
+    /// Commit what the gateway answered: the order's end, what it read, and
+    /// their events, together or not at all.
+    pub async fn finish(&mut self, outcome: impl Into<Outcome>) -> Result<()> {
+        let outcome = outcome.into();
         let attempt = self.attempt.ok_or("no dispatch reserved by this worker")?;
-        let refusal = match &answer {
-            Answer::Accepted => None,
-            Answer::Refused(refusal) => Some(refusal.to_string()),
-        };
-        let state = if refusal.is_some() {
-            "failed"
-        } else {
-            "accepted"
+        let (state, refusal) = match &outcome {
+            Outcome::Delivery(Answer::Accepted) => ("accepted", None),
+            Outcome::Delivery(Answer::Refused(refusal)) | Outcome::Refused(refusal) => {
+                ("failed", Some(refusal.to_string()))
+            }
+            Outcome::Read(_) => ("completed", None),
         };
         let mut tx = self.store.db.begin().await?;
-        // A household erased while its order was in flight gets no event.
+        // A household erased while its order was in flight gets no event, and
+        // nothing read from its gateway is kept.
         let erased: Option<bool> = sqlx::query_scalar(
             "UPDATE gwad.jobs j SET state=$2, refusal=$4 FROM gwad.gateways g
             WHERE j.id=$1 AND j.state='pending' AND g.id=j.gateway_id AND g.last_second=$3
@@ -471,6 +495,10 @@ impl Worker {
         let Some(erased) = erased else {
             return Err("dispatch reservation is stale or the order is terminal".into());
         };
+        sqlx::query("UPDATE gwad.gateways SET last_contact=clock_timestamp() WHERE id=$1")
+            .bind(self.gateway_id)
+            .execute(&mut *tx)
+            .await?;
         if let Some(number) = self.receipt {
             let updated = sqlx::query(
                 "UPDATE gwad.dispatch_receipts
@@ -489,7 +517,15 @@ impl Worker {
             dispatch::close_external(&mut tx, self.id, "external_completion").await?;
         }
         if !erased {
-            crate::events::store::order_outcome(&mut tx, self.id, &answer, None).await?;
+            match &outcome {
+                Outcome::Delivery(answer) => {
+                    crate::events::store::order_outcome(&mut tx, self.id, answer, None).await?;
+                }
+                Outcome::Read(reading) => {
+                    management::record(&mut tx, self.id, self.gateway_id, reading).await?;
+                }
+                Outcome::Refused(_) => {}
+            }
         }
         tx.commit().await?;
         self.attempt = None;

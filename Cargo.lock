@@ -421,9 +421,9 @@ dependencies = [
 
 [[package]]
 name = "cloudevents-kit"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "965a35b31891572365e619ba1cbcd42319d629b8da5799ce3422a0fc01f06536"
+checksum = "a693ac4efe97156f1cc1e62897cb5e729d6bcfb24bd79f722749d9001e6ad045"
 dependencies = [
  "serde",
  "serde_json",
@@ -819,9 +819,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "emt-sim"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "openssl",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "gwa-events"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "cloudevents-kit",
  "serde",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "gwa-service"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "gwad"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1951,9 +1951,9 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "metering"
-version = "0.34.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f842df1ef240424620f05c3a2f67a591bdd1bf537c7761739730eff961b2ac4"
+checksum = "a1d78c275ffb5740c4bd2b8af1b0cc907e2b595cf525c24fa45e7bbe858e4674"
 dependencies = [
  "bnum",
  "jiff 1.1.0",
@@ -1986,11 +1986,11 @@ dependencies = [
 
 [[package]]
 name = "mme"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "mme-sim"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "mme",
@@ -3059,9 +3059,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3079,18 +3079,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3268,7 +3268,7 @@ dependencies = [
 
 [[package]]
 name = "sim-console"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -3310,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "smgw"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "openssl",
  "redb",
@@ -3323,7 +3323,7 @@ dependencies = [
 
 [[package]]
 name = "smgw-cls"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "cls-eedi",
  "eebus",
@@ -3337,11 +3337,11 @@ dependencies = [
 
 [[package]]
 name = "smgw-core"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "smgw-lmn"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "dlms-cosem-kit",
  "mbus-kit",
@@ -3352,7 +3352,7 @@ dependencies = [
 
 [[package]]
 name = "smgw-sec"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "openssl",
  "tokio",
@@ -3361,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "smgw-sim"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "openssl",
@@ -3372,12 +3372,13 @@ dependencies = [
  "smgw-lmn",
  "smgw-sec",
  "smgw-wan",
+ "time",
  "tokio",
 ]
 
 [[package]]
 name = "smgw-wan"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "httparse",
  "openssl",
@@ -4414,7 +4415,7 @@ checksum = "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52"
 
 [[package]]
 name = "xtask"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "openssl",
  "rustix",

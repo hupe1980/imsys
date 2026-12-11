@@ -4,9 +4,12 @@
 pub mod device_info;
 #[cfg(feature = "cms")]
 pub mod emt;
+pub mod encode;
 pub mod export;
 #[cfg(feature = "transport")]
 pub mod gwa;
+#[cfg(feature = "transport")]
+pub mod management;
 mod recipient;
 pub mod state;
 #[cfg(feature = "transport")]
@@ -14,7 +17,9 @@ pub mod transport;
 pub mod trigger;
 mod window;
 
-pub use recipient::{FIXTURE_RECIPIENT, format_recipient, parse_recipient};
+pub use recipient::{
+    FIXTURE_RECIPIENT, format_recipient, identification, logical_device, parse_recipient,
+};
 pub use smgw_core::taf15::Record;
 pub use window::ProfileWindow;
 

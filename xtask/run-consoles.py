@@ -117,10 +117,10 @@ def lab(command, bins, fleet, protocol, state=None, dev=False):
             # The workshop gateway delivers to a metering data system of its own.
             other_emt, (other_emt_address,) = launch(stack, [bins["emt-sim"], "serve",
                 second / "delivery/emt", AUTO, other_recipient], ["READY emt-sim tcp="])
-            other_gateway, (other_udp,) = launch(stack, [bins["smgw-sim"], "serve",
+            other_gateway, (other_udp, other_ui) = launch(stack, [bins["smgw-sim"], "serve",
                 second / "management/smgw", second / "delivery/smgw", work / "second.redb", AUTO,
                 callback, other_address, other_emt_address, other_recipient,
-                "--meter-protocol", other], ["READY smgw-sim udp="])
+                "--meter-protocol", other, "--ui", AUTO], ["READY smgw-sim udp=", "UI gateway "])
             devices.extend([other_meter, other_emt, other_gateway])
             routes.append(upsert(other_recipient, "Workshop gateway", "workshop", callback, other_udp))
             bindings.append((other_recipient, "workshop", second / "management/gwa"))
@@ -155,6 +155,15 @@ def lab(command, bins, fleet, protocol, state=None, dev=False):
                 if result["state"] != "accepted":
                     raise RuntimeError("The demo gateway did not accept its delivery order")
                 until(lambda: request(emt_ui, "emt")["deliveries"], lambda d: len(d) == 1)
+        # Both gateways report their state; the workshop's clock is off, so the desk has an alarm to show.
+        if fleet:
+            request(other_ui, "gateway/clock", {"valid": False})
+        origin, fragment = urldefrag(operator_ui)
+        for recipient, kind in [(r["recipient"], k) for r in routes for k in ("state", "system_log")]:
+            order = submit(origin, fragment.removeprefix("access="), recipient, f"demo-{recipient}-{kind}", 1,
+                           kind=kind)
+            request(operator_ui, f"v1/orders/{order['id']}/dispatches", {"after": 0}, 202)
+            until(lambda: request(operator_ui, f"v1/orders/{order['id']}"), lambda job: job["state"] == "completed")
         urls = {"MME_UI":meter_ui, "SMGW_UI":gateway_ui, "EMT_UI":emt_ui, "GWA_UI":operator_ui}
         issuer_env = {"TOKEN_ISSUER": token_issuer, "TOKEN_ISSUER_CA": str(work / "issuer/ca.pem")}
         if dev:

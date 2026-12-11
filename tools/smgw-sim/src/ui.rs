@@ -1,3 +1,4 @@
+use crate::state::{Event, State as Gateway};
 use axum::{
     Json, Router,
     extract::State,
@@ -21,6 +22,7 @@ pub struct Monitor {
     window: Option<i64>,
     events: VecDeque<Value>,
     config: Value,
+    pub gateway: Gateway,
 }
 pub type Shared = Arc<Mutex<Monitor>>;
 
@@ -33,6 +35,7 @@ impl Monitor {
         protocol: Protocol,
         emt: SocketAddr,
     ) -> Shared {
+        let gateway = Gateway::new(&recipient);
         let recipient = recipient
             .iter()
             .map(|n| format!("{n:02x}"))
@@ -44,6 +47,7 @@ impl Monitor {
             window: None,
             events: VecDeque::new(),
             config: json!({"recipient":recipient,"udp":udp,"callback":callback,"meter":meter,"protocol":protocol.name(),"emt":emt}),
+            gateway,
         };
         monitor.event("Gateway listening");
         Arc::new(Mutex::new(monitor))
@@ -61,6 +65,11 @@ impl Monitor {
         }
         self.events.push_front(json!({"utc":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),"message":message}));
     }
+    /// A console event that the gateway's system log records too.
+    pub fn logged(&mut self, message: &str, event: Event) {
+        self.event(message);
+        self.gateway.record(event);
+    }
     pub fn capture(&mut self, first: i64, rows: &[Record]) {
         self.window = Some(first);
         self.records=rows.iter().map(|r|json!({"utc":r.reference_utc,"coefficient":r.coefficient.to_string(),"scale":r.scale})).collect();
@@ -70,12 +79,13 @@ pub fn routes(state: Shared) -> Router {
     Router::new()
         .route("/gateway", get(snapshot))
         .route("/gateway/reception", post(reception))
+        .route("/gateway/clock", post(clock))
         .with_state(state)
 }
 async fn snapshot(State(state): State<Shared>) -> Json<Value> {
     let m = state.lock().unwrap();
     Json(
-        json!({"config":m.config,"paused":m.paused,"phase":m.phase,"events":m.events,"records":m.records,"window":m.window}),
+        json!({"config":m.config,"paused":m.paused,"phase":m.phase,"events":m.events,"records":m.records,"window":m.window,"clock_valid":m.gateway.clock_valid()}),
     )
 }
 
@@ -94,4 +104,21 @@ async fn reception(State(state): State<Shared>, Json(input): Json<Reception>) ->
         });
     }
     Json(json!({"paused":m.paused}))
+}
+
+#[derive(Deserialize)]
+struct Clock {
+    valid: bool,
+}
+async fn clock(State(state): State<Shared>, Json(input): Json<Clock>) -> Json<Value> {
+    let mut m = state.lock().unwrap();
+    if m.gateway.clock_valid() != input.valid {
+        m.gateway.set_clock(input.valid);
+        m.event(if input.valid {
+            "Clock synchronized"
+        } else {
+            "Clock lost its synchronization"
+        });
+    }
+    Json(json!({"clock_valid":m.gateway.clock_valid()}))
 }

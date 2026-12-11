@@ -19,7 +19,7 @@
   "datacontenttype": "application/json",
   "dataregulation": "GDPR",
   "dataschema": "urn:open-utility-stack:erasure:1:confirmation",
-  "id": "erasure-confirmed-3",
+  "id": "0193a1b2-0005-7e4f-8a9b-0c1d2e3f4a5b",
   "partitionkey": "DE0001234567890123456789012345678",
   "source": "https://gwa.example/tenants/lab/imsys",
   "specversion": "1.0",

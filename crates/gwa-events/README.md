@@ -7,6 +7,8 @@
 | `de.imsys.gateway.delivery.accepted` | A gateway accepted an order and delivers to its EMT | `DeliveryAccepted` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.accepted.json) |
 | `de.imsys.gateway.delivery.failed` | A gateway refused an order | `DeliveryFailed` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.failed.json) |
 | `de.imsys.gateway.delivery.superseded` | An operator replaced a pending order with a successor | `DeliverySuperseded` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.superseded.json) |
+| `de.imsys.gateway.state.changed` | A gateway reported its state, or the inventory changed it; `data` is the whole state | `StateChanged` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.state.changed.json) |
+| `de.imsys.gateway.alarm.raised` | A gateway's clock is invalid, or its log holds a watched event | `AlarmRaised` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.alarm.raised.json) |
 
 Every type is about a household's meter: `dataclassification: confidential`, `dataregulation: GDPR`, `datacategory: standard`. An emitter may raise the classification of one event, never lower it. No type carries a meter value: the gateway delivers those to its EMT, and the administrator never holds them (TR-03109-1 v2.0 §2.2.3).
 

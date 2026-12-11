@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.alarm.raised.json",
+  "title": "de.imsys.gateway.alarm.raised",
+  "description": "A gateway reported an invalid clock, or logged an event whose code the operator watches. The same cause raises no second alarm until an employee acknowledges the first. The gateway's log carries no severity, so neither does this event. Personal data: confidential, GDPR, standard.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "alarm",
+    "gateway",
+    "identification",
+    "source",
+    "occurred_at"
+  ],
+  "properties": {
+    "alarm": {
+      "description": "The desk's alarm ID.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "gateway": {
+      "description": "The gateway's wake-up recipient, 18 lowercase hex digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{18}$"
+    },
+    "identification": {
+      "description": "The gateway's DIN 43863-5 identification, for example ETST0000000001: medium, FLAG, fabrication block and number.",
+      "type": "string",
+      "pattern": "^E[A-Z]{3}[0-9A-F]{2}[0-9]{8,10}$"
+    },
+    "source": {
+      "description": "`clock`: the gateway reported its time as invalid. The logs: a watched entry, named by `code` and `sequence`.",
+      "enum": [
+        "clock",
+        "system_log",
+        "calibration_log"
+      ]
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "The log entry's time, or when the clock was read."
+    },
+    "code": {
+      "description": "The log entry's code as VENDOR.EVENT.SUB, for example FNN.16004.1.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9]{1,8}\\.[0-9]{1,10}\\.[0-9]{1,10}$"
+    },
+    "sequence": {
+      "description": "The log entry's number in the gateway's log.",
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "if": {
+    "properties": {
+      "source": {
+        "const": "clock"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "code": false,
+      "sequence": false
+    }
+  },
+  "else": {
+    "required": [
+      "code",
+      "sequence"
+    ]
+  }
+}

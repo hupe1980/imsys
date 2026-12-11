@@ -1,18 +1,19 @@
 # imsys
 
-> Smart meter gateway (SMGW) administration in Rust for German metering point operators. `gwad` is the reference gateway administrator (GWA): it orders a gateway's delivery over BSI WAN-API 2.0.0, and the gateway signs and encrypts the meter values for its external market participant (EMT). The administrator never holds a meter value (TR-03109-1 v2.0 §2.2.3). Pre-1.0 lab software, not BSI-certified. MIT OR Apache-2.0.
+> Smart meter gateway (SMGW) administration in Rust for German metering point operators. `gwad` is the reference gateway administrator (GWA): it orders a gateway's delivery over BSI WAN-API 2.0.0, reads its state and logs, and raises alarms; the gateway signs and encrypts the meter values for its external market participant (EMT). The administrator never holds a meter value (TR-03109-1 v2.0 §2.2.3). Pre-1.0 lab software, not BSI-certified. MIT OR Apache-2.0.
 
-- Crates: `smgw-core` (TAF metering profiles, wake-up parsing, no heap), `smgw-sec` (Brainpool verification, TLS identities), `smgw-lmn` (DLMS, SML and OMS meter reads), `smgw-wan` (orders, INFO-REPORT, device information, gateway state), `smgw` (gateway adapters, signed wake-ups), `smgw-cls` (CLS sessions, IEC 61850 to EEBUS), `mme` (electricity meter), `gwa-events` (CloudEvents, `erasure@1`), `gwa-service` (HTTP shell, MCP read tools, platform tokens).
-- Events: `de.imsys.gateway.delivery.accepted`, `.failed`, `.superseded`; none carries a meter value.
+- Crates: `smgw-core` (TAF metering profiles, wake-up parsing, no heap), `smgw-sec` (Brainpool verification, TLS identities), `smgw-lmn` (DLMS, SML and OMS meter reads), `smgw-wan` (signed wake-up and pinned callback, orders, gateway state and logs, INFO-REPORT), `smgw` (gateway adapters, signed wake-ups), `smgw-cls` (CLS sessions, IEC 61850 to EEBUS), `mme` (electricity meter), `gwa-events` (CloudEvents, `erasure@1`), `gwa-service` (HTTP shell, MCP read tools, platform tokens).
+- Orders: `historic` and `on_demand` deliver to the EMT; `state`, `system_log` and `calibration_log` read the gateway itself. The consumer log is never requested.
+- Events, by signed webhook or `GET /api/v1/events`: `de.imsys.gateway.delivery.accepted`, `.failed`, `.superseded`, `de.imsys.gateway.state.changed`, `de.imsys.gateway.alarm.raised`; none carries a meter value.
 - MCP: `gwad --mcp` serves only read operations, to viewer credentials. No model runs.
 
 ## Guide
 
-- [Run the administrator, gateway, meter and EMT](https://hupe1980.github.io/imsys/guide/services/): `just demo`, commissioning, placing and dispatching orders
+- [Run the administrator, gateway, meter and EMT](https://hupe1980.github.io/imsys/guide/services/): `just demo`, commissioning, orders, gateway state and logs
 - [Build your own administrator](https://hupe1980.github.io/imsys/guide/service-kit/): smgw-wan and gwa-service, the parts gwad uses
-- [REST API](https://hupe1980.github.io/imsys/guide/api/): orders, idempotency, platform accounts, MCP, probes and metrics
-- [Events and erasure](https://hupe1980.github.io/imsys/guide/events/): CloudEvents catalogue, Standard Webhooks, erasure@1
-- [Deploy, back up and restore the desk](https://hupe1980.github.io/imsys/guide/operations/): release image, SBOMs, backup and restore
+- [REST API](https://hupe1980.github.io/imsys/guide/api/): orders, idempotency, gateway health filters, platform accounts, MCP, probes and metrics
+- [Events and erasure](https://hupe1980.github.io/imsys/guide/events/): CloudEvents catalogue, Standard Webhooks, pull feed, erasure@1
+- [Deploy, back up and restore the desk](https://hupe1980.github.io/imsys/guide/operations/): release image, SBOMs, alarm codes, backup and restore
 - [Workforce sign-in](https://hupe1980.github.io/imsys/guide/workforce/): OpenID Connect, roles, offboarding
 - [Gateway device information and state](https://hupe1980.github.io/imsys/guide/device-info/): WAN-API device information and state objects
 - [Electricity metering](https://hupe1980.github.io/imsys/guide/metering/): TAF 1, 2, 6, 7, 9, 10 and 14

@@ -58,8 +58,9 @@ def check_mcp(dispatcher, reader, job):
     info = mcp(reader, "initialize", hello)
     assert info["serverInfo"]["name"] == "gwad" and "tools" in info["capabilities"]
     tools = mcp(reader, "tools/list")["tools"]
-    assert sorted(t["name"] for t in tools) == ["get_dispatch", "get_gateway", "get_order",
-                                                "list_gateways", "list_orders"]
+    assert sorted(t["name"] for t in tools) == [
+        "get_dispatch", "get_gateway", "get_gateway_state", "get_order", "list_gateway_log",
+        "list_gateways", "list_orders"]
     assert all(t["annotations"]["readOnlyHint"] and t["_meta"]["x-mcp"]["level"] == "read" for t in tools)
     def call(key, name, arguments):
         return mcp(key, "tools/call", {"name": name, "arguments": arguments})
@@ -148,6 +149,76 @@ def check_accounts(dispatcher):
     print("Platform accounts: RFC 9728 discovery, scoped submission, no dispatch, forged and foreign tokens, revocation.")
 
 
+def check_health(a, b, reader):
+    """040: state, logs, alarms and the filters that find a gateway needing attention."""
+    def read(key, recipient, kind, reference):
+        order = submit_order(origin, key, recipient, reference, 1, kind=kind)["id"]
+        api(key, f"v1/orders/{order}/dispatches", {"after": 0}, 202)
+        return until(lambda: api(key, f"v1/orders/{order}"), lambda o: o["state"] != "pending")
+    def needing(query):
+        return [g["recipient"] for g in api(reader, "v1/gateways?" + query)["gateways"]]
+    gateway = os.environ["SMGW_UI"]
+    private_api(gateway, "gateway/clock", {"valid": False})
+    assert read(a, north, "state", "health-state")["state"] == "completed"
+    assert read(a, north, "system_log", "health-log")["window_start"] is None
+    view = api(reader, f"v1/gateways/{north}/state")
+    assert view["identification"] == "ETST0000000001" and not view["state"]["clock"]["synchronized"]
+    [alarm] = [x for x in view["alarms"] if not x["acknowledged_at"]]
+    assert alarm["source"] == "clock"
+    log = api(reader, f"v1/gateways/{north}/log")["entries"]
+    assert log[0]["code"] == "TST.4.0" and log[-1]["code"] == "TST.1.0", log
+    assert needing("clock=unsynchronized") == needing("alarm=open") == [north, south]
+    path = f"v1/alarms/{alarm['id']}/acknowledge"
+    api(reader, path, {"note": "viewer"}, 403)
+    api(b, path, {"note": "other gateway"}, 404)
+    api(a, f"v1/gateways/{south}/state", status=404)
+    api(a, f"v1/gateways/{south}/log", status=404)
+    api(a, path, {"note": " "}, 400)
+    api(a, path, {"note": "Time server restored"}, 204)
+    private_api(gateway, "gateway/clock", {"valid": True})
+    read(a, north, "state", "health-restored")
+    # The workshop gateway keeps the wrong clock the demo gave it.
+    assert needing("clock=unsynchronized") == [south]
+    closed = next(x for x in api(a, f"v1/gateways/{north}/state")["alarms"] if x["id"] == alarm["id"])
+    assert (closed["acknowledged_by"], closed["note"]) == ("north-dispatch", "Time server restored")
+    for bad in ["clock=ok", "alarm=closed", "contact_before=yesterday"]:
+        api(reader, "v1/gateways?" + bad, status=400)
+    # SR-003: no kind reads the consumer log.
+    api(a, "v1/orders?kind=user_log", status=400)
+    print("Read state and log, raised and closed a clock alarm, and filtered the directory by health.")
+
+
+def check_scale():
+    """SC-002 (040): one filter finds the silent gateways of a 1,000-gateway fleet within a second."""
+    work, gwad = Path(os.environ["IMSYS_LAB_DIR"]), os.environ["IMSYS_GWAD"]
+    route = loads((work / "initial.manifest.json").read_text())[0]
+    fleet = [{**route, "recipient": f"0e53434103{n:08x}", "name": f"Scale {n:04}"} for n in range(1000)]
+    policy = Path(os.environ["GWAD_PROVISIONING"])
+    original = policy.read_text()
+    rules = loads(original)
+    bundle = next(b for b in rules["bundles"] if b["recipient"] == north)
+    rules["bundles"] += [{**bundle, "recipient": g["recipient"]} for g in fleet]
+    policy.write_text(dumps(rules))
+    try:
+        for n in (0, 500):
+            commission(gwad, work, fleet[n:n + 500], f"scale-{n}", "Scale fixture")
+    finally:
+        policy.write_text(original)
+    everyone = grant("scale-view", "viewer", "--all")
+    start, found = time.monotonic(), 0
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86_400))
+    page = api(everyone, f"v1/gateways?contact_before={since}")
+    first_page = time.monotonic() - start
+    while True:
+        found += len(page["gateways"])
+        if not page["next"]:
+            break
+        page = api(everyone, f"v1/gateways?contact_before={since}&after={page['next']}")
+    assert found == 1000, found
+    assert first_page < 1, first_page
+    print(f"Found 1,000 silent gateways, the first page in {first_page * 1000:.0f} ms.")
+
+
 def run():
     a, b = grant("north-dispatch","dispatcher",north), grant("south-dispatch","dispatcher",south)
     reader = grant("both-view","viewer",north,south)
@@ -156,10 +227,12 @@ def run():
         return submit_order(origin, key, recipient, "shift-order", 1)["id"]
     first, second = submit(a, north), submit(b, south)
     assert first != second
-    assert api(a, "v1/gateways")["gateways"] == [{"recipient":north,"name":"Demo gateway","revision":1,"active":True}]
+    [gateway] = api(a, "v1/gateways")["gateways"]
+    assert (gateway["recipient"], gateway["name"], gateway["revision"], gateway["active"]) == \
+        (north, "Demo gateway", 1, True)
     assert {r["recipient"] for r in api(reader,"v1/gateways?status=active")["gateways"]} == {north,south}
     listed = api(a,"v1/orders")["orders"]
-    assert all(j["recipient"] == north and j["kind"] in ("historic", "on_demand") for j in listed)
+    assert all(j["recipient"] == north for j in listed)
     api(a, "v1/gateways/"+south,status=404)
     api(a, "v1/orders/"+second,status=404)
     api(a, "v1/orders/"+second+"/supersede", {"revision":1,"reason":"renewal"},404)
@@ -196,6 +269,8 @@ def run():
         assert [attempt["employee"] for attempt in detail["attempts"]] == [actor]
     check_mcp(a, reader, first)
     check_accounts(a)
+    check_health(a, b, reader)
+    check_scale()
     work = Path(os.environ["IMSYS_LAB_DIR"])
     gwad = os.environ["IMSYS_GWAD"]
     held = submit_order(origin, a, north, "before-retirement", 1)["id"]

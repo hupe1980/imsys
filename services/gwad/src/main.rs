@@ -37,6 +37,7 @@ const HELP: &str = "Usage:
   gwad workforce rename EMPLOYEE_ID LABEL
   gwad workforce disable ISSUER SUBJECT
   gwad submit KEY RECIPIENT [--on-demand] [--window-start UTC]
+  gwad submit KEY RECIPIENT --state|--system-log|--calibration-log
   gwad run ORDER_ID
   gwad get ORDER_ID
   gwad supersede ORDER_ID REVISION --reason TEXT
@@ -58,6 +59,8 @@ Preview the manifest before applying it. The receipt records the reviewed change
 Submit orders the gateway to deliver to its EMT, bound to the current active revision:
 by default the three quarter-hours from its history, with --on-demand the current reading.
 The readings go from the gateway to the EMT; gwad records only whether it accepted.
+--state reads the gateway's firmware, clock, security module and visible meters; the log
+flags read its new log entries. GWAD_ALARM_EVENTS lists the codes that raise an alarm.
 After a route change, review the current revision before creating a successor.
 Run uses the commissioned addresses. An order that fails in transit remains pending.
 Bind a gateway's installation first, so delivery events name the metering point.
@@ -96,6 +99,7 @@ fn print_job(job: &Job) -> io::Result<()> {
     let state = match &job.state {
         State::Pending => "pending",
         State::Accepted => "accepted",
+        State::Completed => "completed",
         State::Failed(_) => "failed",
         State::Superseded { .. } => "superseded",
     };
@@ -131,6 +135,10 @@ fn print_job(job: &Job) -> io::Result<()> {
         }
         State::Pending => {}
         State::Accepted => writeln!(output, "DELIVERY the gateway sends the readings to its EMT")?,
+        State::Completed => writeln!(
+            output,
+            "STORED what the gateway reported; see its page on the desk"
+        )?,
         State::Failed(refusal) => {
             let reason = if refusal.is_meter_unavailable() {
                 "meter-unavailable"
@@ -231,14 +239,15 @@ async fn dispatch(
     worker.ensure_one_shot_available().await?;
     let route = worker.target(&job).await?;
     let gateway = commissioned(&job, &route)?;
+    store::management::watched()?;
     let exchange = gateway.bind(route.callback, route.wakeup).await?;
     let timestamp = reserve_timestamp(&mut worker).await?;
     ready(exchange.local_addr()?)?;
-    let order = job.kind.order(job.window)?;
+    let from = worker.log_start(job.kind).await?;
     let sent = exchange.exchange(
         timestamp,
         |e| eprintln!("gwad: gateway handshake rejected: {e}"),
-        async |tls| smgw_wan::transport::send_order(tls, &order).await,
+        async |tls| store::management::exchange(tls, &job, from).await,
     );
     let answer = worker
         .guard_exchange(sent)
@@ -409,19 +418,23 @@ async fn run() -> Result<()> {
         [cmd, key, recipient, rest @ ..] if cmd == "submit" => {
             let (kind, rest) = match rest {
                 [flag, rest @ ..] if flag == "--on-demand" => (Kind::OnDemand, rest),
+                [flag] if flag == "--state" => (Kind::State, &[][..]),
+                [flag] if flag == "--system-log" => (Kind::SystemLog, &[][..]),
+                [flag] if flag == "--calibration-log" => (Kind::CalibrationLog, &[][..]),
                 rest => (Kind::Historic, rest),
             };
             let window = match rest {
-                [] if kind == Kind::OnDemand => ProfileWindow::containing(
+                [] if !kind.delivers() => None,
+                [] if kind == Kind::OnDemand => Some(ProfileWindow::containing(
                     SystemTime::now()
                         .duration_since(UNIX_EPOCH)?
                         .as_secs()
                         .try_into()?,
-                )?,
-                [] => ProfileWindow::default(),
-                [flag, value] if flag == "--window-start" => {
-                    ProfileWindow::new(value.to_str().ok_or("expected UTC seconds")?.parse()?)?
-                }
+                )?),
+                [] => Some(ProfileWindow::default()),
+                [flag, value] if flag == "--window-start" => Some(ProfileWindow::new(
+                    value.to_str().ok_or("expected UTC seconds")?.parse()?,
+                )?),
                 _ => return Err(HELP.into()),
             };
             let job = Store::open()
@@ -555,7 +568,7 @@ async fn run() -> Result<()> {
                     out,
                     "EVENT seq={} id={} type={} time={} partitionkey={:?} delivered={} pending={}",
                     row.seq,
-                    row.fact.id,
+                    row.id,
                     row.fact.kind.name,
                     row.time,
                     row.fact.partitionkey,

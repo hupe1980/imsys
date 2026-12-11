@@ -3,7 +3,10 @@
 use super::{
     Result, background,
     ops::{self, Ops},
-    store::{Job, Kind, Reused, State as JobState, Store, receipts::Admission, valid_reference},
+    store::{
+        Job, Kind, Reused, State as JobState, Store, inventory::HealthFilter, queue::OrderFilter,
+        receipts::Admission, valid_reference,
+    },
 };
 use super::{
     commission::Provisioning,
@@ -26,6 +29,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use smgw_wan::{ProfileWindow, parse_recipient};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 type BoundCallbacks = Arc<Vec<String>>;
 type Reply = std::result::Result<Json<Value>, ApiError>;
@@ -37,7 +41,7 @@ const BASE: &str = "/api/v1";
 
 /// Every path `/api/v1` serves and its methods. The OpenAPI document must list
 /// exactly these (tested below), so the contract and the router cannot drift.
-fn operations() -> [(&'static str, MethodRouter<BoundCallbacks>); 8] {
+fn operations() -> [(&'static str, MethodRouter<BoundCallbacks>); 12] {
     [
         ("/orders", get(queue).post(submit)),
         ("/orders/{id}", get(detail)),
@@ -46,6 +50,10 @@ fn operations() -> [(&'static str, MethodRouter<BoundCallbacks>); 8] {
         ("/orders/{id}/supersede", post(rollover)),
         ("/gateways", get(gateways_page)),
         ("/gateways/{recipient}", get(gateway_detail)),
+        ("/gateways/{recipient}/state", get(gateway_state)),
+        ("/gateways/{recipient}/log", get(gateway_log)),
+        ("/alarms/{id}/acknowledge", post(acknowledge)),
+        ("/events", get(event_feed)),
         ("/session", get(session)),
     ]
 }
@@ -84,6 +92,7 @@ pub struct Options {
 
 pub async fn serve(options: Options) -> Result<()> {
     let workforce = Workforce::load().await?;
+    super::store::management::watched()?;
     let files = options
         .desk
         .as_deref()
@@ -144,7 +153,8 @@ pub async fn serve(options: Options) -> Result<()> {
         tokens: tokens.clone(),
         ops: ops.clone(),
     };
-    let api = api(access.clone(), callbacks, ops);
+    let source = FeedSource(events.as_ref().map(|e| e.source.clone().into()));
+    let api = api(access.clone(), callbacks, ops).layer(Extension(source));
     let agents = if options.mcp {
         let tools = crate::mcp::tools()?;
         tools.verify(&api).await?;
@@ -388,7 +398,7 @@ async fn employee_access(
     if user.account && writable_request && !places_order {
         return Err(problem(
             StatusCode::FORBIDDEN,
-            "A platform account places orders; dispatch and supersede stay with people.",
+            "A platform account reads and places orders; every other decision stays with people.",
         ));
     }
     request.extensions_mut().insert(user);
@@ -424,6 +434,7 @@ async fn employee_store(user: &Operator) -> std::result::Result<Store, ApiError>
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Search {
+    kind: Option<String>,
     state: Option<String>,
     dispatch_state: Option<String>,
     recipient: Option<String>,
@@ -437,10 +448,18 @@ async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) ->
         return Err(invalid("Choose a single page direction."));
     }
     if let Some(s) = q.state.as_deref()
-        && !matches!(s, "pending" | "accepted" | "failed" | "superseded")
+        && !matches!(
+            s,
+            "pending" | "accepted" | "completed" | "failed" | "superseded"
+        )
     {
         return Err(invalid("Unknown order status."));
     }
+    let kind = q
+        .kind
+        .as_deref()
+        .map(|k| Kind::parse(k).ok_or_else(|| invalid("Unknown order kind.")))
+        .transpose()?;
     if let Some(value) = q.dispatch_state.as_deref()
         && !matches!(
             value,
@@ -465,10 +484,13 @@ async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) ->
     let mut store = employee_store(&user).await?;
     let page = store
         .page(
-            q.state.as_deref(),
-            q.dispatch_state.as_deref(),
-            recipient,
-            q.pin.as_deref(),
+            OrderFilter {
+                kind,
+                state: q.state.as_deref(),
+                dispatch_state: q.dispatch_state.as_deref(),
+                recipient,
+                pin: q.pin.as_deref(),
+            },
             q.before,
             q.after,
         )
@@ -485,6 +507,10 @@ struct GatewaysQuery {
     #[serde(default)]
     search: String,
     status: Option<String>,
+    contact_before: Option<String>,
+    clock: Option<String>,
+    firmware: Option<String>,
+    alarm: Option<String>,
     after: Option<String>,
 }
 
@@ -501,9 +527,33 @@ async fn gateways_page(
         None => None,
         _ => return Err(invalid("Choose active or retired gateways.")),
     };
+    let contact_before = q
+        .contact_before
+        .as_deref()
+        .map(|at| OffsetDateTime::parse(at, &Rfc3339).map(OffsetDateTime::unix_timestamp))
+        .transpose()
+        .map_err(|_| invalid("contact_before is an RFC 3339 instant."))?;
+    if q.clock.as_deref().is_some_and(|c| c != "unsynchronized") {
+        return Err(invalid("The clock filter is unsynchronized."));
+    }
+    if q.alarm.as_deref().is_some_and(|a| a != "open") {
+        return Err(invalid("The alarm filter is open."));
+    }
+    if q.firmware
+        .as_deref()
+        .is_some_and(|f| f.len() > 256 || f.chars().any(char::is_control))
+    {
+        return Err(invalid("Enter a firmware version."));
+    }
+    let health = HealthFilter {
+        contact_before,
+        unsynchronized: q.clock.is_some(),
+        firmware: q.firmware.filter(|f| !f.is_empty()),
+        open_alarm: q.alarm.is_some(),
+    };
     let page = employee_store(&user)
         .await?
-        .inventory_page(q.search.trim(), active, q.after.as_deref())
+        .gateways(q.search.trim(), active, &health, q.after.as_deref())
         .await
         .map_err(|e| {
             if e.is::<sqlx::Error>() {
@@ -563,6 +613,119 @@ async fn gateway_detail(
     })))
 }
 
+async fn gateway_state(
+    Extension(user): Extension<Operator>,
+    Path(recipient): Path<String>,
+) -> Reply {
+    let id = parse_recipient(&recipient).map_err(|_| not_found())?;
+    let view = employee_store(&user)
+        .await?
+        .gateway_state(id)
+        .await
+        .map_err(service_unavailable)?
+        .ok_or_else(not_found)?;
+    Ok(Json(json!(view)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogSearch {
+    log: Option<String>,
+    #[serde(default)]
+    search: String,
+    before: Option<i64>,
+}
+
+async fn gateway_log(
+    Extension(user): Extension<Operator>,
+    Path(recipient): Path<String>,
+    Query(q): Query<LogSearch>,
+) -> Reply {
+    let id = parse_recipient(&recipient).map_err(|_| not_found())?;
+    let log = match q.log.as_deref() {
+        None | Some("system") => "system",
+        Some("calibration") => "calibration",
+        _ => return Err(invalid("Choose the system or calibration log.")),
+    };
+    let search = q.search.trim();
+    if search.len() > 256 || search.chars().any(char::is_control) {
+        return Err(invalid("Search for an event code or an argument."));
+    }
+    let page = employee_store(&user)
+        .await?
+        .gateway_log(id, log, search, q.before)
+        .await
+        .map_err(service_unavailable)?
+        .ok_or_else(not_found)?;
+    Ok(Json(json!(page)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Acknowledgement {
+    note: String,
+}
+
+async fn acknowledge(
+    Extension(user): Extension<Operator>,
+    Path(id): Path<i64>,
+    input: std::result::Result<Json<Acknowledgement>, JsonRejection>,
+) -> std::result::Result<StatusCode, ApiError> {
+    let Json(input) = input.map_err(|_| invalid("Send a note as JSON."))?;
+    let note = input.note.trim();
+    if note.is_empty() || note.len() > 256 || note.chars().any(char::is_control) {
+        return Err(invalid("Say in 1 to 256 bytes what was done."));
+    }
+    employee_store(&user)
+        .await?
+        .acknowledge_alarm(id, note)
+        .await
+        .map_err(operation_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The desk's CloudEvents `source`, when its policy configures events.
+#[derive(Clone)]
+struct FeedSource(Option<Arc<str>>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Feed {
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn event_feed(
+    Extension(user): Extension<Operator>,
+    source: Option<Extension<FeedSource>>,
+    Query(q): Query<Feed>,
+) -> Reply {
+    let limit = q.limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err(invalid("limit is 1 to 500."));
+    }
+    let source = source
+        .and_then(|Extension(FeedSource(source))| source)
+        .ok_or_else(|| unavailable("This desk has no event source configured."))?;
+    let items = employee_store(&user)
+        .await?
+        .event_feed(&source, q.cursor.as_deref(), limit)
+        .await
+        .map_err(service_unavailable)?
+        .ok_or_else(|| {
+            problem(
+                StatusCode::GONE,
+                "The desk no longer holds this event. Read the gateways again, then follow the feed without a cursor.",
+            )
+        })?;
+    // An empty page returns the cursor it was asked with, so a consumer always
+    // stores what it gets.
+    let next = items
+        .last()
+        .map_or_else(|| json!(q.cursor), |event| event["id"].clone());
+    Ok(Json(json!({"items": items, "next_cursor": next})))
+}
+
 fn service_unavailable(error: impl std::fmt::Display) -> ApiError {
     eprintln!("gwad: {error}");
     unavailable("Gateway records are unavailable. Retry shortly.").retry_after(1)
@@ -582,7 +745,7 @@ fn describe(job: Job) -> Json<Value> {
         "recipient": hex(&job.recipient),
         "pin": hex(&job.pin),
         "kind": job.kind.as_str(),
-        "window_start": job.window.first(),
+        "window_start": job.window.map(|w| w.first()),
         "created_by": job.created_by,
         "created_by_id": job.created_by_id,
         "replaced_by": job.replaced_by,
@@ -596,6 +759,7 @@ fn describe(job: Job) -> Json<Value> {
     obj["state"] = match job.state {
         JobState::Pending => json!("pending"),
         JobState::Accepted => json!("accepted"),
+        JobState::Completed => json!("completed"),
         JobState::Failed(refusal) => {
             obj["failure"] = json!(if refusal.is_meter_unavailable() {
                 "meter_unavailable"
@@ -721,7 +885,7 @@ struct NewOrder {
     recipient: String,
     revision: i64,
     kind: String,
-    window_start: i64,
+    window_start: Option<i64>,
 }
 
 /// The reference in `Idempotency-Key`: an RFC 8941 string (`"ref"`), as the IETF
@@ -775,16 +939,26 @@ async fn submit(
 ) -> std::result::Result<Response, ApiError> {
     let Json(input) = input.map_err(|rejection| {
         invalid(format!(
-            "Send client_reference, recipient, revision, kind and window_start as JSON: {}",
+            "Send client_reference, recipient, revision and kind as JSON: {}",
             rejection.body_text()
         ))
     })?;
     reference(&headers, &input)?;
-    let kind = Kind::parse(&input.kind)
-        .ok_or_else(|| invalid("Choose historic or on_demand as the kind."))?;
-    let window = ProfileWindow::new(input.window_start).map_err(invalid)?;
+    let kind = Kind::parse(&input.kind).ok_or_else(|| {
+        invalid("Choose historic, on_demand, state, system_log or calibration_log as the kind.")
+    })?;
+    if kind.delivers() != input.window_start.is_some() {
+        return Err(invalid(
+            "window_start belongs to historic and on_demand orders, and they need it.",
+        ));
+    }
+    let window = input
+        .window_start
+        .map(ProfileWindow::new)
+        .transpose()
+        .map_err(invalid)?;
     // Events report instants in RFC 3339, which ends with year 9999.
-    if input.window_start > 253_402_298_100 {
+    if input.window_start.is_some_and(|s| s > 253_402_298_100) {
         return Err(invalid("The window must end by 9999-12-31T23:59:59Z."));
     }
     let id = parse_recipient(&input.recipient).map_err(|_| not_found())?;
@@ -949,7 +1123,7 @@ mod tests {
             recipient: "0e5453540000000001".into(),
             revision: 1,
             kind: "historic".into(),
-            window_start: 0,
+            window_start: Some(0),
         }
     }
 
@@ -1175,7 +1349,10 @@ mod tests {
         for (path, item) in doc["paths"].as_object().unwrap() {
             for (method, operation) in item.as_object().unwrap() {
                 let level = operation["x-mcp"]["level"].as_str();
-                if method == "get" && !matches!(path.as_str(), "/session" | "/openapi.json") {
+                // The event feed is for platforms: it hands out households' events in bulk.
+                if method == "get"
+                    && !matches!(path.as_str(), "/session" | "/openapi.json" | "/events")
+                {
                     assert_eq!(level, Some("read"), "{method} {path}");
                     assert!(operation["x-mcp"]["tool"].is_string(), "{path}");
                 } else {

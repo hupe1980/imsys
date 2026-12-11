@@ -10,12 +10,14 @@ use crate::Result;
 use axum::Router;
 use gwa_service::mcp::{Server, Tools};
 
-const INSTRUCTIONS: &str = "The delivery orders and gateways of a smart meter gateway \
-administrator's desk, with exactly the reach of the credential you hold. An order makes a \
-gateway deliver its readings to the metering data system (EMT); the desk records only \
-whether the gateway accepted, never a value. A gateway is named by its 18-digit recipient. \
-Lists are paged: pass `next` back as `before` (orders) or `after` (gateways). Nothing here \
-submits, dispatches or changes an order; people do that in the desk.";
+const INSTRUCTIONS: &str = "The orders and gateways of a smart meter gateway administrator's \
+desk, with exactly the reach of the credential you hold. A delivery order makes a gateway send \
+its readings to the metering data system (EMT); the desk records only whether the gateway \
+accepted, never a value. State and log orders fill what `get_gateway_state` and \
+`list_gateway_log` show: both answer from the desk's last read, so check `read_at`. A gateway is \
+named by its 18-digit recipient. Lists are paged: pass `next` back as `before` (orders, log) or \
+`after` (gateways). Nothing here contacts a gateway or changes an order; people do that in the \
+desk.";
 
 /// The tools the published OpenAPI document declares.
 pub(crate) fn tools() -> Result<Tools> {
@@ -44,7 +46,9 @@ mod tests {
             [
                 "get_dispatch",
                 "get_gateway",
+                "get_gateway_state",
                 "get_order",
+                "list_gateway_log",
                 "list_gateways",
                 "list_orders"
             ]

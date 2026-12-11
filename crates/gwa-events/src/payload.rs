@@ -100,3 +100,109 @@ pub struct DeliverySuperseded {
     /// The operator's reason.
     pub reason: String,
 }
+
+/// `de.imsys.gateway.state.changed`: the gateway's full state. The latest event
+/// per gateway replaces all earlier ones.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateChanged {
+    /// The gateway's wake-up recipient, 18 lowercase hex digits.
+    pub gateway: String,
+    /// Its DIN 43863-5 identification, such as `ETST0000000001`.
+    pub identification: String,
+    /// The inventory revision in force.
+    pub revision: i64,
+    /// `false` once the gateway is retired.
+    pub active: bool,
+    /// When it last answered an order, RFC 3339 in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_contact: Option<String>,
+    /// What it last reported about itself; absent before the first state read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<GatewayState>,
+}
+
+/// What a gateway reported about itself in one read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayState {
+    /// When the desk read it, RFC 3339 in UTC.
+    pub read_at: String,
+    /// The manufacturer.
+    pub manufacturer: String,
+    /// The firmware version.
+    pub firmware: String,
+    /// The gateway's view of its clock.
+    pub clock: Clock,
+    /// What its security module holds.
+    pub security_module: SecurityModule,
+    /// The firmware update process, such as `idle`.
+    pub firmware_update: String,
+    /// The meters it sees; absent once the household was erased.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meters: Option<alloc::vec::Vec<Meter>>,
+}
+
+/// A gateway's view of its clock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clock {
+    /// The gateway considers its time valid.
+    pub synchronized: bool,
+    /// Its time when it answered.
+    pub current_time: String,
+    /// Its last successful synchronization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<String>,
+}
+
+/// Key references in a gateway's security module; never key material.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecurityModule {
+    /// Root certificates.
+    pub root_certificates: alloc::vec::Vec<u32>,
+    /// The administrator's keys.
+    pub administrator_keys: alloc::vec::Vec<u32>,
+    /// External authentication is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_authentication: Option<bool>,
+}
+
+/// A meter a gateway sees.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meter {
+    /// FLAG and eight-digit serial, such as `EMH12345678`.
+    pub identification: String,
+    /// When the gateway last received it.
+    pub last_seen: String,
+}
+
+/// What raised an alarm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlarmSource {
+    /// The gateway reported its time as invalid.
+    Clock,
+    /// A watched event in the system log.
+    SystemLog,
+    /// A watched event in the calibration log.
+    CalibrationLog,
+}
+
+/// `de.imsys.gateway.alarm.raised`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlarmRaised {
+    /// The desk's alarm ID.
+    pub alarm: i64,
+    /// The gateway's wake-up recipient, 18 lowercase hex digits.
+    pub gateway: String,
+    /// Its DIN 43863-5 identification.
+    pub identification: String,
+    /// What raised it.
+    pub source: AlarmSource,
+    /// When: the log entry's time, or when the clock was read.
+    pub occurred_at: String,
+    /// The log entry's code as `VENDOR.EVENT.SUB`; absent for the clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The log entry's number; absent for the clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<i64>,
+}

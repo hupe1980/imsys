@@ -16,19 +16,27 @@ const pills: Record<string, [string, string]> = {
   closed: ["Closed", "bg-quiet-soft text-quiet"],
   active: ["Active", "bg-ok-soft text-ok"],
   retired: ["Retired", "bg-quiet-soft text-quiet"],
+  synchronized: ["Synchronized", "bg-ok-soft text-ok"],
+  unsynchronized: ["Not synchronized", "bg-danger-soft text-danger"],
+  alarm: ["Alarm", "bg-danger-soft text-danger"],
+  acknowledged: ["Acknowledged", "bg-quiet-soft text-quiet"],
 };
 
 export const states: Record<string, string> = {
   pending: "Pending",
   accepted: "Accepted",
+  completed: "Completed",
   failed: "Refused",
   superseded: "Superseded",
 };
 
-/** What the gateway is asked to do; it delivers the values to its EMT either way. */
+/** What the gateway is asked to do: deliver values to its EMT, or report on itself. */
 export const kinds: Record<string, string> = {
   historic: "Historic export",
   on_demand: "On-demand delivery",
+  state: "Gateway state",
+  system_log: "System log",
+  calibration_log: "Calibration log",
 };
 
 export const dispatchStates: Record<string, string> = {
@@ -134,7 +142,7 @@ export function Title({
           {kicker}
         </span>
         <h1 className="mt-1 text-4xl font-semibold break-words sm:text-5xl">{children}</h1>
-        {detail ? <p className="mt-2 text-muted break-all">{detail}</p> : null}
+        {detail ? <p className="mt-2 text-muted break-words">{detail}</p> : null}
       </div>
       {action}
     </div>
@@ -249,7 +257,7 @@ export function Field({
       defaultValue={input.defaultValue ?? ""}
       type={input.type ?? "text"}
       isRequired={input.required ?? false}
-      className="flex min-w-0 flex-[1_1_16rem] flex-col gap-1.5"
+      className="flex min-w-0 flex-[1_1_12rem] flex-col gap-1.5"
     >
       <Label className="text-sm font-medium">{label}</Label>
       <Input

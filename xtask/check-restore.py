@@ -109,8 +109,6 @@ def main():
         in_container("createdb", "gwad_restored")
         in_container("pg_restore", "--no-owner", "--exit-on-error", "--dbname=gwad_restored",
                      stdin=dump)
-        in_container("psql", "--quiet", "--set=ON_ERROR_STOP=1", "--dbname=gwad_restored",
-                     stdin=(ROOT / "deploy/after-restore.sql").read_bytes())
         restored = url.replace("/gwad?", "/gwad_restored?")
         assert POINT in run(restored, "installation", "get", GATEWAY), \
             "the restore brings back what was erased after the backup"

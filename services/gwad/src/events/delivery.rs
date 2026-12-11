@@ -107,7 +107,7 @@ async fn sweep(
             continue;
         };
         let body = serde_json::to_vec(&envelope(&events.source, &row)?)?;
-        if post(&peer.client, subscriber, &row.fact.id, &body).await? {
+        if post(&peer.client, subscriber, &row.id, &body).await? {
             store::acknowledge(db.connection(), &subscriber.name, row.seq).await?;
             peer.backoff = Duration::ZERO;
             next = Duration::ZERO;
@@ -117,7 +117,7 @@ async fn sweep(
             eprintln!(
                 "gwad: subscriber {} did not acknowledge {}; retrying in {}s",
                 subscriber.name,
-                row.fact.id,
+                row.id,
                 peer.backoff.as_secs()
             );
         }

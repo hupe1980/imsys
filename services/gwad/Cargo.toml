@@ -1,6 +1,6 @@
 [package]
 name = "gwad"
-description = "Reference smart meter gateway administrator: commissioning, scoped access, durable delivery orders, REST API, read-only MCP tools and the GWA desk"
+description = "Reference smart meter gateway administrator: commissioning, scoped access, durable orders, gateway state and alarms, REST API, read-only MCP tools and the GWA desk"
 publish = false
 version.workspace = true
 edition.workspace = true

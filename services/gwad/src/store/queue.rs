@@ -1,4 +1,4 @@
-use super::{Result, Store};
+use super::{Kind, Result, Store};
 
 use sqlx::{Postgres, QueryBuilder, Row};
 
@@ -16,7 +16,7 @@ pub struct QueueEntry {
     pub kind: String,
     pub recipient: String,
     #[serde(rename = "window_start")]
-    pub first: i64,
+    pub first: Option<i64>,
     pub revision: i64,
     pub changed: bool,
     pub name: String,
@@ -28,13 +28,18 @@ pub struct Page {
     pub previous: Option<String>,
 }
 
+pub struct OrderFilter<'a> {
+    pub kind: Option<Kind>,
+    pub state: Option<&'a str>,
+    pub dispatch_state: Option<&'a str>,
+    pub recipient: Option<[u8; 9]>,
+    pub pin: Option<&'a str>,
+}
+
 impl Store {
     pub async fn page(
         &mut self,
-        state: Option<&str>,
-        dispatch_state: Option<&str>,
-        recipient: Option<[u8; 9]>,
-        pin: Option<&str>,
+        filter: OrderFilter<'_>,
         before: Option<i64>,
         after: Option<i64>,
     ) -> Result<Page> {
@@ -45,7 +50,7 @@ impl Store {
              FROM gwad.jobs j JOIN gwad.gateways g ON g.id=j.gateway_id
              JOIN gwad.gateway_revisions r ON r.gateway_id=g.id AND r.revision=j.revision ",
         );
-        if let Some(value) = dispatch_state {
+        if let Some(value) = filter.dispatch_state {
             // A rare exception can use the state index even when newer jobs have no receipts.
             q.push("JOIN gwad.dispatch_receipts d ON d.job_id=j.id WHERE d.state=")
                 .push_bind(value)
@@ -62,13 +67,16 @@ impl Store {
         if let Some(digest) = self.credential.as_deref() {
             q.push(" AND EXISTS(SELECT FROM gwad.visible_recipients a WHERE a.recipient=g.recipient AND a.digest=").push_bind(digest).push(")");
         }
-        if let Some(value) = state {
+        if let Some(value) = filter.kind {
+            q.push(" AND j.kind=").push_bind(value.as_str());
+        }
+        if let Some(value) = filter.state {
             q.push(" AND j.state=").push_bind(value);
         }
-        if let Some(value) = recipient {
+        if let Some(value) = filter.recipient {
             q.push(" AND g.recipient=").push_bind(value.to_vec());
         }
-        if let Some(value) = pin {
+        if let Some(value) = filter.pin {
             q.push(" AND j.peer_pin=decode(")
                 .push_bind(value)
                 .push(",'hex')");

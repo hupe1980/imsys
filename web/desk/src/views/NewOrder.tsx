@@ -126,7 +126,7 @@ export function NewOrder({ query }: { query: URLSearchParams }) {
             <a href="#routes">Find another gateway →</a>
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-1.5 text-sm font-medium">Order</legend>
-              {(Object.keys(kinds) as Kind[]).map((k) => (
+              {(Object.keys(explain) as Kind[]).map((k) => (
                 <label
                   key={k}
                   className="flex cursor-pointer items-start gap-3 rounded-md border border-line px-4 py-3 has-[:checked]:border-accent has-[:checked]:bg-accent-soft"

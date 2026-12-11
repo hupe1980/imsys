@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS gwad.gateways (
     recipient bytea NOT NULL UNIQUE CHECK (octet_length(recipient) = 9),
     current_revision bigint,
     name_key text COLLATE "C" NOT NULL DEFAULT '',
-    last_second bigint
+    last_second bigint,
+    -- The gateway last answered an order, whatever the answer.
+    last_contact timestamptz
 );
 
 CREATE TABLE IF NOT EXISTS gwad.inventory_receipts (
@@ -68,6 +70,7 @@ BEGIN
 END $$;
 
 CREATE INDEX IF NOT EXISTS gateways_by_name ON gwad.gateways (name_key, recipient);
+CREATE INDEX IF NOT EXISTS gateways_by_contact ON gwad.gateways (last_contact);
 
 CREATE TABLE IF NOT EXISTS gwad.jobs (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -81,14 +84,19 @@ CREATE TABLE IF NOT EXISTS gwad.jobs (
     peer_pin bytea NOT NULL CHECK (octet_length(peer_pin) = 32),
     revision bigint NOT NULL,
     FOREIGN KEY (gateway_id, revision, peer_pin) REFERENCES gwad.gateway_revisions(gateway_id, revision, peer_pin),
-    -- What the gateway delivers to its EMT: a past window or the current reading.
-    kind text NOT NULL CHECK (kind IN ('historic','on_demand')),
-    first_utc bigint NOT NULL CHECK (first_utc % 900 = 0 AND first_utc BETWEEN -62167219200 AND 253402298100),
+    -- What the gateway delivers to its EMT (a past window or the current reading),
+    -- or what the administrator reads from it. The consumer log is never an order.
+    kind text NOT NULL CHECK (kind IN ('historic','on_demand','state','system_log','calibration_log')),
+    first_utc bigint CHECK (first_utc % 900 = 0 AND first_utc BETWEEN -62167219200 AND 253402298100),
     -- Snapshots taken at submission; a successor inherits both, erasure nulls the metering point.
     client_reference text COLLATE "C",
     metering_point text COLLATE "C",
     erased_at timestamptz,
-    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','accepted','failed','superseded')),
+    -- A delivery ends accepted, a read completed.
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','accepted','completed','failed','superseded')),
+    CHECK ((kind IN ('historic','on_demand')) = (first_utc IS NOT NULL)),
+    CHECK (state <> 'accepted' OR kind IN ('historic','on_demand')),
+    CHECK (state <> 'completed' OR kind NOT IN ('historic','on_demand')),
     -- The gateway's cor:error as VENDOR.EVENT.SUB; TST.1.0 means the meter could not be read.
     refusal text CHECK (refusal ~ '^[A-Za-z0-9]{1,8}\.[0-9]{1,10}\.[0-9]{1,10}$'),
     CHECK ((state = 'failed') = (refusal IS NOT NULL)),
@@ -165,7 +173,8 @@ CREATE TABLE IF NOT EXISTS gwad.dispatch_receipts (
     next_eligible_at timestamptz DEFAULT statement_timestamp(),
     last_wakeup bigint,
     reason text CHECK (reason IN ('expired','attempts_exhausted','authority_changed','target_changed',
-                                  'external_completion','superseded','delivery_unknown','transport_unavailable')),
+                                  'external_completion','superseded','delivery_unknown','transport_unavailable',
+                                  'invalid_answer')),
     PRIMARY KEY (job_id,number),
     CHECK (expires_at <= accepted_at + interval '10 minutes'),
     CHECK (state NOT IN ('stopped','closed') OR reason IS NOT NULL),
@@ -202,15 +211,59 @@ CREATE TABLE IF NOT EXISTS gwad.installations (
 );
 CREATE INDEX IF NOT EXISTS installations_by_unit ON gwad.installations USING gin (units);
 
-CREATE SEQUENCE IF NOT EXISTS gwad.erasures;
+-- What a gateway last reported about itself: one state order, all or nothing.
+CREATE TABLE IF NOT EXISTS gwad.gateway_state (
+    gateway_id bigint PRIMARY KEY REFERENCES gwad.gateways,
+    job_id bigint NOT NULL REFERENCES gwad.jobs,
+    read_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    state jsonb NOT NULL CHECK (jsonb_typeof(state) = 'object')
+);
+-- Log entries under the gateway's own numbers; a later fetch only appends.
+CREATE TABLE IF NOT EXISTS gwad.gateway_log (
+    gateway_id bigint NOT NULL REFERENCES gwad.gateways,
+    log text NOT NULL CHECK (log IN ('system','calibration')),
+    sequence bigint NOT NULL CHECK (sequence >= 0),
+    at bigint NOT NULL,
+    code text COLLATE "C" NOT NULL CHECK (code ~ '^[A-Za-z0-9]{1,8}\.[0-9]{1,10}\.[0-9]{1,10}$'),
+    repetitions bigint,
+    arguments jsonb NOT NULL CHECK (jsonb_typeof(arguments) = 'array'),
+    PRIMARY KEY (gateway_id, log, sequence)
+);
+CREATE TABLE IF NOT EXISTS gwad.alarms (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    gateway_id bigint NOT NULL REFERENCES gwad.gateways,
+    source text NOT NULL CHECK (source IN ('clock','system_log','calibration_log')),
+    code text COLLATE "C",
+    sequence bigint,
+    occurred_at bigint NOT NULL,
+    raised_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    acknowledged_by text REFERENCES gwad.principals,
+    acknowledged_label text,
+    acknowledged_at timestamptz,
+    -- Erasing the household clears the note, never who acknowledged.
+    note text CHECK (octet_length(note) BETWEEN 1 AND 256 AND btrim(note) <> '' AND note !~ '[[:cntrl:]]'),
+    CHECK ((source = 'clock') = (code IS NULL)),
+    CHECK ((code IS NULL) = (sequence IS NULL)),
+    CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
+    CHECK ((acknowledged_at IS NULL) = (acknowledged_label IS NULL)),
+    CHECK (note IS NULL OR acknowledged_at IS NOT NULL)
+);
+-- A cause that repeats raises nothing new until someone acknowledges it.
+CREATE UNIQUE INDEX IF NOT EXISTS alarms_open ON gwad.alarms (gateway_id, source, (COALESCE(code, '')))
+    WHERE acknowledged_at IS NULL;
+CREATE INDEX IF NOT EXISTS alarms_by_gateway ON gwad.alarms (gateway_id, id DESC);
 
 -- Transactional outbox: one row per fact, written with the state it reports.
 -- Envelopes are assembled from the service catalogue on the way out.
 CREATE TABLE IF NOT EXISTS gwad.outbox (
     seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    id text COLLATE "C" NOT NULL UNIQUE CHECK (id ~ '^[a-z0-9-]+$' AND octet_length(id) <= 256),
+    -- A UUIDv7, never a counter: a restore rewinds counters, and consumers
+    -- deduplicate on source and id, so a reused id would hide a new fact (CE-1).
+    id uuid NOT NULL UNIQUE DEFAULT uuidv7(),
     type text COLLATE "C" NOT NULL CHECK (type IN ('de.imsys.gateway.delivery.accepted','de.imsys.gateway.delivery.failed',
-        'de.imsys.gateway.delivery.superseded','de.imsys.metering-point.erased','de.imsys.erasure.confirmed')),
+        'de.imsys.gateway.delivery.superseded','de.imsys.gateway.alarm.raised','de.imsys.gateway.state.changed','de.imsys.metering-point.erased','de.imsys.erasure.confirmed')),
+    -- Scopes the event feed. An erasure names no gateway: only an all-fleet grant reads it.
+    gateway_id bigint REFERENCES gwad.gateways,
     partitionkey text COLLATE "C" NOT NULL CHECK (octet_length(partitionkey) BETWEEN 1 AND 200),
     subject text COLLATE "C",
     correlationid text COLLATE "C",
@@ -224,6 +277,10 @@ CREATE TABLE IF NOT EXISTS gwad.outbox (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS outbox_by_metering_point ON gwad.outbox ((data->>'metering_point'))
+    WHERE type LIKE 'de.imsys.gateway.delivery.%';
+CREATE INDEX IF NOT EXISTS outbox_by_gateway ON gwad.outbox (gateway_id);
+-- An order has one outcome. A second one fails its transaction.
+CREATE UNIQUE INDEX IF NOT EXISTS outbox_one_outcome ON gwad.outbox ((data->>'order'))
     WHERE type LIKE 'de.imsys.gateway.delivery.%';
 CREATE TABLE IF NOT EXISTS gwad.deliveries (
     subscriber text COLLATE "C" NOT NULL CHECK (subscriber ~ '^[a-z0-9-]{1,64}$'),

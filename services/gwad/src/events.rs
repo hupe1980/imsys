@@ -63,6 +63,8 @@ const fn own(kind: EventType) -> Type {
 pub(crate) const DELIVERY_ACCEPTED: Type = own(gwa_events::DELIVERY_ACCEPTED);
 pub(crate) const DELIVERY_FAILED: Type = own(gwa_events::DELIVERY_FAILED);
 pub(crate) const DELIVERY_SUPERSEDED: Type = own(gwa_events::DELIVERY_SUPERSEDED);
+pub(crate) const ALARM_RAISED: Type = own(gwa_events::ALARM_RAISED);
+pub(crate) const STATE_CHANGED: Type = own(gwa_events::STATE_CHANGED);
 /// The desk erased a household and tells its consumers to do the same.
 pub(crate) const ERASED: Type = Type {
     name: "de.imsys.metering-point.erased",
@@ -79,10 +81,12 @@ pub(crate) const CONFIRMED: Type = Type {
 };
 
 /// Every type the desk can emit. `gwad.outbox.type` accepts exactly these.
-pub(crate) const CATALOGUE: [Type; 5] = [
+pub(crate) const CATALOGUE: [Type; 7] = [
     DELIVERY_ACCEPTED,
     DELIVERY_FAILED,
     DELIVERY_SUPERSEDED,
+    ALARM_RAISED,
+    STATE_CHANGED,
     ERASED,
     CONFIRMED,
 ];
@@ -129,7 +133,6 @@ impl Actor {
 /// An event's attributes and data, as the outbox stores them.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fact {
-    pub id: String,
     pub kind: Type,
     pub partitionkey: String,
     pub subject: Option<String>,
@@ -148,15 +151,8 @@ pub(crate) struct Cause {
 }
 
 impl Fact {
-    pub(crate) fn new(
-        kind: Type,
-        id: String,
-        partitionkey: String,
-        actor: Actor,
-        data: Value,
-    ) -> Self {
+    pub(crate) fn new(kind: Type, partitionkey: String, actor: Actor, data: Value) -> Self {
         Self {
-            id,
             kind,
             partitionkey,
             subject: None,
@@ -168,10 +164,11 @@ impl Fact {
     }
 }
 
-/// A stored event: the fact plus its outbox position and creation time.
+/// A stored event: the fact plus its outbox position, UUIDv7 and creation time.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Stored {
     pub seq: i64,
+    pub id: String,
     pub time: String,
     pub fact: Fact,
 }
@@ -182,7 +179,7 @@ pub(crate) fn envelope(source: &str, row: &Stored) -> Result<Value> {
     let event = ce::build(
         fact.kind,
         &ce::Envelope {
-            id: &fact.id,
+            id: &row.id,
             source,
             time: &row.time,
             partitionkey: &fact.partitionkey,
@@ -200,7 +197,7 @@ pub(crate) fn envelope(source: &str, row: &Stored) -> Result<Value> {
         },
         &fact.data,
     )
-    .map_err(|refusal| format!("event {} cannot be sent: {refusal}", fact.id))?;
+    .map_err(|refusal| format!("event {} cannot be sent: {refusal}", row.id))?;
     Ok(serde_json::from_slice(&ce::to_vec(&event))?)
 }
 

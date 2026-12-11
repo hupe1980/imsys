@@ -1,7 +1,7 @@
 use super::{
     config::{Events, Key, Sender, check_destination},
     inbound::{self, Reply},
-    store::{self as outbox, OrderIdentity, Outcome, Reference, Request},
+    store::{self as outbox, AlarmFacts, GatewayFacts, OrderIdentity, Outcome, Reference, Request},
     *,
 };
 use crate::store::{Kind, State, Store};
@@ -15,11 +15,12 @@ const KEY: &str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
 const OTHER_KEY: &str = "whsec_C2FVsBQIhrscChlQIMV+b5sSYspob7oD";
 const UNKNOWN_KEY: &str = "whsec_QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB";
 
-fn example(fact: Fact, time: &str) -> Value {
+fn example(id: &str, fact: Fact, time: &str) -> Value {
     envelope(
         SOURCE,
         &Stored {
             seq: 1,
+            id: id.into(),
             time: time.into(),
             fact,
         },
@@ -55,14 +56,17 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
     let units = ["unit-heat-pump-1".to_owned()];
     let examples = [
         example(
+            "0193a1b2-0001-7e4f-8a9b-0c1d2e3f4a5b",
             outbox::order_fact(identity(42), Outcome::Accepted)?,
             "2026-11-30T06:46:03Z",
         ),
         example(
+            "0193a1b2-0002-7e4f-8a9b-0c1d2e3f4a5b",
             outbox::order_fact(identity(43), Outcome::Failed(&unavailable))?,
             "2026-11-30T06:46:09Z",
         ),
         example(
+            "0193a1b2-0003-7e4f-8a9b-0c1d2e3f4a5b",
             outbox::order_fact(
                 identity(44),
                 Outcome::Superseded {
@@ -73,8 +77,8 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
             "2026-11-30T06:47:00Z",
         ),
         example(
+            "0193a1b2-0004-7e4f-8a9b-0c1d2e3f4a5b",
             outbox::erased_fact(
-                7,
                 "DE0001234567890123456789012345678",
                 &units,
                 "0e5453540000000001",
@@ -84,8 +88,8 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
             "2026-11-30T09:31:12Z",
         ),
         example(
+            "0193a1b2-0005-7e4f-8a9b-0c1d2e3f4a5b",
             outbox::confirmation_fact(
-                3,
                 &json!({"kind": "metering-point", "id": "DE0001234567890123456789012345678"}),
                 request.cause.as_ref().unwrap(),
                 "esales",
@@ -93,6 +97,46 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
                 "2026-11-30T09:31:12Z",
             ),
             "2026-11-30T09:31:12Z",
+        ),
+        example(
+            "0193a1b2-0006-7e4f-8a9b-0c1d2e3f4a5b",
+            outbox::state_fact(
+                &GatewayFacts {
+                    recipient: smgw_wan::FIXTURE_RECIPIENT,
+                    revision: 3,
+                    active: true,
+                    last_contact: Some("2026-11-30T06:50:02Z".into()),
+                    state: Some((
+                        "2026-11-30T06:50:02Z".into(),
+                        json!({
+                            "manufacturer": "TST",
+                            "firmware": "1.4.2",
+                            "clock": {"synchronized": true, "current_time": "2026-11-30T06:50:01Z",
+                                      "last_sync": "2026-11-30T06:45:00Z"},
+                            "security_module": {"root_certificates": [11], "administrator_keys": [13, 14],
+                                                "external_authentication": true},
+                            "firmware_update": "idle",
+                            "meters": [{"identification": "EMH12345678", "last_seen": "2026-11-30T06:49:40Z"}],
+                        }),
+                    )),
+                },
+                Actor::user("e-1042"),
+            ),
+            "2026-11-30T06:50:02Z",
+        ),
+        example(
+            "0193a1b2-0007-7e4f-8a9b-0c1d2e3f4a5b",
+            outbox::alarm_fact(
+                &AlarmFacts {
+                    id: 7,
+                    recipient: smgw_wan::FIXTURE_RECIPIENT,
+                    source: "system_log".into(),
+                    entry: Some(("FNN.16004.1".into(), 1873)),
+                    occurred_at: FIRST,
+                },
+                Actor::user("e-1042"),
+            )?,
+            "2026-11-30T06:51:10Z",
         ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/events/v1/examples");
@@ -114,7 +158,7 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
 
 /// What the desk sends is what a receiver built on gwa-events accepts.
 #[test]
-fn published_delivery_examples_open_as_their_type_with_typed_data() -> crate::Result<()> {
+fn published_examples_open_as_their_type_with_typed_data() -> crate::Result<()> {
     use gwa_events::{envelope::open_as, payload};
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/events/v1/examples");
     for kind in gwa_events::all() {
@@ -127,9 +171,17 @@ fn published_delivery_examples_open_as_their_type_with_typed_data() -> crate::Re
             gwa_events::DELIVERY_FAILED => {
                 event.data_as::<payload::DeliveryFailed>()?;
             }
-            _ => {
+            gwa_events::DELIVERY_SUPERSEDED => {
                 event.data_as::<payload::DeliverySuperseded>()?;
             }
+            gwa_events::STATE_CHANGED => {
+                let data = event.data_as::<payload::StateChanged>()?;
+                assert!(data.state.is_some_and(|s| s.meters.is_some()));
+            }
+            gwa_events::ALARM_RAISED => {
+                event.data_as::<payload::AlarmRaised>()?;
+            }
+            _ => return Err(format!("{kind} has no typed payload here").into()),
         }
     }
     Ok(())
@@ -139,15 +191,9 @@ fn published_delivery_examples_open_as_their_type_with_typed_data() -> crate::Re
 fn every_envelope_takes_schema_and_classification_from_the_catalogue() {
     // SR-003: a stored classification below the catalogue's never leaves.
     for kind in CATALOGUE {
-        let mut fact = Fact::new(
-            kind,
-            "x-1".into(),
-            "p".into(),
-            Actor::user("e-1"),
-            json!({}),
-        );
+        let mut fact = Fact::new(kind, "p".into(), Actor::user("e-1"), json!({}));
         fact.classification = gwa_events::Classification::Public;
-        let event = example(fact, "2026-11-30T00:00:00Z");
+        let event = example("x-1", fact, "2026-11-30T00:00:00Z");
         assert_eq!(event["dataschema"], kind.dataschema);
         assert_eq!(event["dataclassification"], "confidential");
         assert_eq!(event["dataregulation"], "GDPR");
@@ -321,6 +367,15 @@ fn only_a_configured_sender_within_five_minutes_authenticates() {
     assert_eq!(inbound::authenticate(&events, &extreme, body, now), None);
 }
 
+/// The event that reports an order's outcome.
+async fn outcome_of(store: &mut Store, order: i64) -> crate::Result<Option<Stored>> {
+    let rows = outbox::list(store.connection(), 1000).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(row, _)| row)
+        .find(|row| row.fact.data["order"] == order))
+}
+
 async fn post(
     db: &mut sqlx::PgConnection,
     events: &Events,
@@ -409,12 +464,7 @@ async fn postgres_events() -> crate::Result<()> {
     let (completed, mut worker) = submit(1).await?;
     assert_eq!(completed.metering_point.as_deref(), Some(point(1).as_str()));
     worker.finish(Answer::Accepted).await?;
-    let event = outbox::find(
-        store.connection(),
-        &format!("order-{}-accepted", completed.id),
-    )
-    .await?
-    .unwrap();
+    let event = outcome_of(&mut store, completed.id).await?.unwrap();
     let event = envelope(SOURCE, &event)?;
     assert_eq!(event["subject"], format!("order-{tag}-1"));
     assert_eq!(event["partitionkey"], point(1));
@@ -431,9 +481,7 @@ async fn postgres_events() -> crate::Result<()> {
     worker
         .finish(Answer::Refused(Refusal::meter_unavailable()))
         .await?;
-    let event = outbox::find(store.connection(), &format!("order-{}-failed", failed.id))
-        .await?
-        .unwrap();
+    let event = outcome_of(&mut store, failed.id).await?.unwrap();
     assert_eq!(event.fact.data["reason"], "meter-unavailable");
     assert_eq!(event.fact.data["refusal"], "TST.1.0");
     // SR-005 (039): a refusal names who ordered, which gateway and what.
@@ -452,12 +500,7 @@ async fn postgres_events() -> crate::Result<()> {
     crate::store::tests::refuse_events(store.connection(), rolled_back.id, false).await?;
     assert_eq!(store.get(rolled_back.id).await?.state, State::Pending);
     worker.finish(refused).await?;
-    let event = outbox::find(
-        store.connection(),
-        &format!("order-{}-failed", rolled_back.id),
-    )
-    .await?
-    .unwrap();
+    let event = outcome_of(&mut store, rolled_back.id).await?.unwrap();
     assert_eq!(event.fact.data["reason"], "refused");
     assert_eq!(event.fact.data["refusal"], "FNN.16004.2");
 
@@ -467,14 +510,11 @@ async fn postgres_events() -> crate::Result<()> {
     while let Some(row) = outbox::next_pending(store.connection(), &subscriber).await? {
         assert!(seen.last().is_none_or(|(seq, _)| *seq < row.seq));
         outbox::acknowledge(store.connection(), &subscriber, row.seq).await?;
-        seen.push((row.seq, row.fact.id));
+        seen.push((row.seq, row.fact.data["order"].clone()));
     }
     let ours: Vec<_> = seen
         .iter()
-        .filter(|(_, id)| {
-            id == &format!("order-{}-accepted", completed.id)
-                || id == &format!("order-{}-failed", failed.id)
-        })
+        .filter(|(_, order)| *order == completed.id || *order == failed.id)
         .collect();
     assert_eq!(ours.len(), 2);
 
@@ -496,14 +536,7 @@ async fn postgres_events() -> crate::Result<()> {
     let job = store.get(in_flight.id).await?;
     assert!(job.erased && job.metering_point.is_none());
     assert_eq!(job.state, State::Accepted);
-    assert!(
-        outbox::find(
-            store.connection(),
-            &format!("order-{}-accepted", in_flight.id)
-        )
-        .await?
-        .is_none()
-    );
+    assert!(outcome_of(&mut store, in_flight.id).await?.is_none());
 
     // Erasing by unit removes snapshots, delivery events and the binding.
     assert!(
@@ -543,14 +576,7 @@ async fn postgres_events() -> crate::Result<()> {
     assert!(job.erased && job.metering_point.is_none());
     assert_eq!(job.state, State::Accepted);
     assert!(store.installation(gateway(1)).await?.is_none());
-    assert!(
-        outbox::find(
-            store.connection(),
-            &format!("order-{}-accepted", completed.id)
-        )
-        .await?
-        .is_none()
-    );
+    assert!(outcome_of(&mut store, completed.id).await?.is_none());
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM gwad.jobs WHERE metering_point=$1")
         .bind(point(1))
         .fetch_one(store.connection())

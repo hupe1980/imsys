@@ -9,6 +9,7 @@ weight = 15
 | You need | Crate | Feature |
 | --- | --- | --- |
 | Wake a gateway, take its pinned callback, order a delivery | [`smgw-wan`](https://docs.rs/smgw-wan) `gwa`, `trigger` | `transport` |
+| Read a gateway's state, system log and calibration log | `smgw-wan` `management` | `transport` |
 | Open what the gateway delivers to its EMT | `smgw-wan` `emt` | `cms` |
 | Problem details, the loopback guard, security headers, the desk's files | [`gwa-service`](https://docs.rs/gwa-service) | |
 | Your read operations as MCP tools | `gwa-service` `mcp` | `mcp` |
@@ -34,7 +35,21 @@ match gateway.order(&listener, "127.0.0.1:4059".parse()?, unix_now, &order).awai
 }
 ```
 
-The wake-up timestamp must increase for each gateway, because the gateway refuses a replay; keep the last one with the gateway's record. For any other exchange on the callback, pass your own async closure to `exchange`. It receives the authenticated stream. The values a gateway delivers go to its EMT and never pass the administrator (TR-03109-1 v2.0 §2.2.3).
+The wake-up timestamp must increase for each gateway, because the gateway refuses a replay; keep the last one with the gateway's record. The values a gateway delivers go to its EMT and never pass the administrator (TR-03109-1 v2.0 §2.2.3).
+
+## Read state and logs
+
+`exchange` runs any request on the authenticated callback. `management::read_state` reads device information, clock, security module, firmware update and visible meters, all or nothing. `read_log` reads a log from a record number on, up to 2,000 entries a page.
+
+```rust
+use smgw_wan::{management::read_state, parse_recipient, logical_device};
+
+let device = logical_device(&parse_recipient("0e5453540000000001")?);
+match gateway.exchange(&listener, wakeup, unix_now, async |stream| read_state(stream, &device).await).await? {
+    Ok(state) => println!("{} clock valid: {}", state.device.firmware, state.time_sync.valid),
+    Err(refusal) => eprintln!("refused: {refusal}"),
+}
+```
 
 ## Serve an API
 

@@ -33,7 +33,7 @@ smgw-sec = { workspace = true, features = ["async-tls"], optional = true }
 tokio = { workspace = true, optional = true }
 tokio-openssl = { version = "0.6", optional = true }
 iec61850-kit = { version = "0.9", default-features = false, optional = true }
-metering = { version = "0.34", optional = true }
+metering = { version = "0.36", optional = true }
 
 [[example]]
 name = "mms_read"

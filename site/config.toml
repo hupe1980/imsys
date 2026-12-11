@@ -8,3 +8,21 @@ minify_html = true
 
 [extra]
 repo = "https://github.com/hupe1980/imsys"
+social_alt = "imsys, smart meter gateway administration in Rust, above the desk's gateway directory with one open alarm."
+
+# The home page shows these answers and repeats them as FAQPage structured data.
+[[extra.faq]]
+q = "What is a smart meter gateway administrator?"
+a = "The gateway administrator (GWA, in German Smart-Meter-Gateway-Administrator) runs the smart meter gateways of a metering point operator: it commissions them, wakes them, tells them what to deliver and watches their state. In Germany the MsbG and BSI TR-03109 define the role."
+
+[[extra.faq]]
+q = "Does the administrator see meter readings?"
+a = "No. Under BSI TR-03109-1 v2.0 §2.2.3 the gateway signs and encrypts the values for the external market participant (EMT) and delivers them directly. The administrator records only whether the gateway accepted the order."
+
+[[extra.faq]]
+q = "Can I build my own administrator on imsys?"
+a = "Yes. gwad uses published crates: smgw-wan for the signed wake-up, the pinned callback, orders and state reads, gwa-service for the HTTP API, MCP tools and platform tokens, and gwa-events for typed CloudEvents. Your store, workflow and screens stay yours."
+
+[[extra.faq]]
+q = "Is imsys BSI-certified?"
+a = "No. imsys is pre-1.0 lab software and has not been qualified for field use. It is open source under MIT or Apache-2.0."

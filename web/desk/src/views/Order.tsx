@@ -39,6 +39,8 @@ const reasons: Record<string, string> = {
   target_changed:
     "The target was unavailable at reservation. Ask the commissioning administrator to verify the gateway revision, callback and certificate bundle.",
   external_completion: "Another execution completed this order.",
+  invalid_answer:
+    "The gateway’s answer was too large, malformed or from another device. Nothing was stored.",
   superseded: "A successor replaced this order. Open the successor to review its target.",
 };
 
@@ -216,8 +218,8 @@ function Renewal({
         ) : (
           <>
             <Note>
-              Place a successor for the same window using the active revision. The current order
-              will be marked superseded.
+              Place a successor for the same order using the active revision. The current order will
+              be marked superseded.
             </Note>
             <div className="mt-4">
               <Facts
@@ -348,15 +350,14 @@ export function Order({ id, query }: { id: string; query: URLSearchParams }) {
               ? [["Client reference", <code key="x">{j.client_reference}</code>]]
               : []) as [string, ReactNode][]),
             ["Submitted revision", j.revision],
-            ...((j.kind === "historic"
+            ...((j.kind === "historic" && j.window_start != null
               ? [
                   ["First slot", utc(j.window_start)],
                   ["Last slot", utc(j.window_start + 1800)],
                 ]
-              : [["Ordered", `UTC day of ${utc(j.window_start).slice(0, 10)}`]]) as [
-              string,
-              ReactNode,
-            ][]),
+              : j.window_start != null
+                ? [["Ordered", `UTC day of ${utc(j.window_start).slice(0, 10)}`]]
+                : []) as [string, ReactNode][]),
             ["Peer SHA-256", <Hex key="p">{j.pin}</Hex>],
             ...((j.predecessor ? [["Previous order", orderLink(j.predecessor, query)]] : []) as [
               string,
@@ -389,6 +390,16 @@ export function Order({ id, query }: { id: string; query: URLSearchParams }) {
           </p>
         </Panel>
       ) : null}
+      {j.state === "completed" ? (
+        <Panel title="Stored">
+          <p>The desk holds what the gateway reported.</p>
+          <Actions>
+            <ActionLink href={link(`gateway/${j.recipient}`)}>
+              {j.kind === "state" ? "Open gateway state" : "Open gateway log"}
+            </ActionLink>
+          </Actions>
+        </Panel>
+      ) : null}
       {j.state === "failed" ? (
         <Panel
           title={j.failure === "meter_unavailable" ? "Meter unavailable" : "Gateway refused"}
@@ -403,9 +414,11 @@ export function Order({ id, query }: { id: string; query: URLSearchParams }) {
           <Note>
             {j.failure === "meter_unavailable"
               ? "The gateway could not read its meter. Check the LMN connection before ordering again."
-              : "The gateway refused this order. Check the gateway's processing profile before ordering again."}
+              : j.window_start == null
+                ? "The gateway refused to report. The desk keeps what it read before."
+                : "The gateway refused this order. Check the gateway's processing profile before ordering again."}
           </Note>
-          {j.active && user.writable ? (
+          {j.active && user.writable && j.window_start != null ? (
             <Actions>
               <ActionLink
                 href={link("new", {
@@ -462,7 +475,7 @@ export function Order({ id, query }: { id: string; query: URLSearchParams }) {
           <p>
             This order targets revision {j.revision}.{" "}
             {j.active
-              ? `The active revision is ${j.current_revision}. A dispatcher can review a successor for this window.`
+              ? `The active revision is ${j.current_revision}. A dispatcher can review a successor.`
               : "A new order requires an active commissioned revision."}
           </p>
           {j.active && user.writable ? <Renewal id={id} order={j} query={query} /> : null}

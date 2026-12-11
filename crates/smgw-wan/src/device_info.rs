@@ -19,7 +19,7 @@ const EXT_NS: &str = "urn:k461-dke-de:extension-1";
 const MAX_VALUE_BYTES: usize = 256;
 
 /// Values read directly from the device-info object, excluding component inventory.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceInfo {
     /// Three-character manufacturer identifier.
     pub manufacturer: String,
@@ -128,6 +128,29 @@ fn attribute<'a>(attrs: &'a [OwnedAttribute], key: &str) -> Option<&'a str> {
         .map(|attr| attr.value.as_str())
 }
 
+/// `GET` path of the device-information object on `logical_device`.
+pub fn path(logical_device: &str) -> Result<String, DeviceInfoError> {
+    check_device(logical_device)?;
+    Ok(format!(
+        "/smgw/cosem/ldevs/{logical_device}/objects/01005e3180a0"
+    ))
+}
+
+fn check_device(logical_device: &str) -> Result<(), DeviceInfoError> {
+    let id = logical_device
+        .strip_suffix(".sm")
+        .ok_or(DeviceInfoError::DeviceMismatch)?;
+    if id.is_empty()
+        || id.len() > 63
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(DeviceInfoError::DeviceMismatch);
+    }
+    Ok(())
+}
+
 /// Read the example's unannotated `fw_version` representation. The requested
 /// logical device includes its `.sm` suffix. All three identity fields must agree.
 /// Unsupported version/active representations require a separate reviewed mapping.
@@ -136,15 +159,7 @@ pub fn decode_device_info(xml: &[u8], logical_device: &str) -> Result<DeviceInfo
     if xml.len() > MAX_XML_BYTES {
         return Err(XmlTooLarge);
     }
-    let id = logical_device.strip_suffix(".sm").ok_or(DeviceMismatch)?;
-    if id.is_empty()
-        || id.len() > 63
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err(DeviceMismatch);
-    }
+    check_device(logical_device)?;
     let expected_object = format!("01005e3180a0.{logical_device}");
     let reader = ParserConfig::new()
         .allow_multiple_root_elements(false)

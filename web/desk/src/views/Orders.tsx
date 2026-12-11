@@ -23,7 +23,7 @@ import {
 } from "../ui";
 import { Loading, Unavailable } from "./Unavailable";
 
-const FILTERS = ["state", "dispatch_state", "recipient", "pin", "before", "after"] as const;
+const FILTERS = ["kind", "state", "dispatch_state", "recipient", "pin", "before", "after"] as const;
 
 export function orderLink(id: string, query: URLSearchParams | Record<string, string> = {}) {
   return (
@@ -60,6 +60,7 @@ export function Orders({ query }: { query: URLSearchParams }) {
       go(
         link("orders", query, {
           recipient: value,
+          kind: String(form.get("kind") ?? ""),
           dispatch_state: String(form.get("dispatch_state") ?? ""),
           pin: value === (query.get("recipient") ?? "") ? query.get("pin") : null,
           ...unset,
@@ -97,7 +98,7 @@ export function Orders({ query }: { query: URLSearchParams }) {
             </ActionLink>
           ) : null
         }
-        detail="Each accepted order is delivered by the gateway straight to its EMT."
+        detail="Gateways deliver meter values straight to their EMT; state and logs come back here."
       >
         Orders
       </Title>
@@ -123,6 +124,12 @@ export function Orders({ query }: { query: URLSearchParams }) {
             name="query"
             placeholder="18 hex digits or #123"
             defaultValue={query.get("recipient") ?? ""}
+          />
+          <Choice
+            label="Kind"
+            name="kind"
+            value={query.get("kind") ?? ""}
+            options={[["", "All kinds"], ...Object.entries(kinds)]}
           />
           <Choice
             label="Dispatch status"
@@ -188,7 +195,7 @@ export function Orders({ query }: { query: URLSearchParams }) {
                     </span>
                   </span>,
                   <span key="w" className="whitespace-nowrap">
-                    {utc(order.window_start)}
+                    {order.window_start == null ? "—" : utc(order.window_start)}
                   </span>,
                 ],
               }))}

@@ -80,6 +80,21 @@ pub struct GatewaySummary {
     pub name: String,
     pub revision: i64,
     pub active: bool,
+    pub last_contact: Option<String>,
+    /// What the gateway last said; `None` before its first state read.
+    pub clock_synchronized: Option<bool>,
+    pub firmware: Option<String>,
+    pub open_alarms: i64,
+}
+
+/// What an operations view of the directory narrows to.
+#[derive(Default)]
+pub struct HealthFilter {
+    /// Last answered before this Unix time, or never.
+    pub contact_before: Option<i64>,
+    pub unsynchronized: bool,
+    pub firmware: Option<String>,
+    pub open_alarm: bool,
 }
 
 #[derive(Serialize)]
@@ -263,10 +278,11 @@ impl Store {
             .as_ref().map(revision).transpose()
     }
 
-    pub async fn inventory_page(
+    pub async fn gateways(
         &mut self,
         search: &str,
         active: Option<bool>,
+        health: &HealthFilter,
         after: Option<&str>,
     ) -> Result<InventoryPage> {
         if search.len() > 256 || search.chars().any(char::is_control) {
@@ -274,8 +290,12 @@ impl Store {
         }
         let prefix = search.trim().to_lowercase();
         let exact = parse_recipient(&prefix).ok();
-        let mut q=QueryBuilder::<Postgres>::new("SELECT encode(g.recipient,'hex') AS recipient_hex,r.name,r.revision,r.active
-            FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision) WHERE TRUE");
+        let mut q=QueryBuilder::<Postgres>::new("SELECT encode(g.recipient,'hex') AS recipient_hex,r.name,r.revision,r.active,
+            to_char(g.last_contact AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_contact,
+            (s.state->'clock'->>'synchronized')::boolean AS clock_synchronized,s.state->>'firmware' AS firmware,
+            (SELECT count(*) FROM gwad.alarms a WHERE a.gateway_id=g.id AND a.acknowledged_at IS NULL) AS open_alarms
+            FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
+            LEFT JOIN gwad.gateway_state s ON s.gateway_id=g.id WHERE TRUE");
         if let Some(id) = exact {
             q.push(" AND g.recipient=").push_bind(id.to_vec());
         } else if !prefix.is_empty() {
@@ -288,6 +308,20 @@ impl Store {
         }
         if let Some(active) = active {
             q.push(" AND r.active=").push_bind(active);
+        }
+        if let Some(before) = health.contact_before {
+            q.push(" AND (g.last_contact IS NULL OR g.last_contact<to_timestamp(")
+                .push_bind(before)
+                .push("))");
+        }
+        if health.unsynchronized {
+            q.push(" AND (s.state->'clock'->>'synchronized')='false'");
+        }
+        if let Some(firmware) = &health.firmware {
+            q.push(" AND s.state->>'firmware'=").push_bind(firmware);
+        }
+        if health.open_alarm {
+            q.push(" AND EXISTS(SELECT FROM gwad.alarms a WHERE a.gateway_id=g.id AND a.acknowledged_at IS NULL)");
         }
         if let Some(digest) = &self.credential {
             q.push(" AND EXISTS(SELECT FROM gwad.visible_recipients a WHERE a.recipient=g.recipient AND a.digest=")
@@ -337,6 +371,10 @@ impl Store {
                     name: r.try_get("name")?,
                     revision: r.try_get("revision")?,
                     active: r.try_get("active")?,
+                    last_contact: r.try_get("last_contact")?,
+                    clock_synchronized: r.try_get("clock_synchronized")?,
+                    firmware: r.try_get("firmware")?,
+                    open_alarms: r.try_get("open_alarms")?,
                 })
             })
             .collect::<Result<_>>()?;
@@ -440,6 +478,7 @@ async fn apply(
     .bind(serde_json::to_string(&review.changes)?)
     .execute(&mut *tx)
     .await?;
+    let mut changed = Vec::new();
     for change in &fresh.changes {
         if change.before.as_ref() == Some(&change.after) {
             continue;
@@ -454,6 +493,17 @@ async fn apply(
             .bind(id.as_slice()).bind(r.revision).bind(r.active).bind(&r.route.name).bind(&r.route.bundle)
             .bind(r.route.callback.to_string()).bind(r.route.wakeup.to_string()).bind(&r.route.pin).bind(key)
             .bind(r.route.name.trim().to_lowercase()).execute(&mut *tx).await?;
+        changed.push(id.to_vec());
+    }
+    let changed: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM gwad.gateways WHERE recipient=ANY($1) ORDER BY recipient",
+    )
+    .bind(&changed)
+    .fetch_all(&mut *tx)
+    .await?;
+    let actor = crate::events::Actor::user(actor);
+    for gateway in changed {
+        crate::events::store::state_changed(tx, gateway, &actor).await?;
     }
     Ok(receipt(tx, key).await?.ok_or("missing inventory receipt")?)
 }
@@ -675,14 +725,19 @@ mod tests {
         );
         assert!(
             assigned
-                .inventory_page(&two.recipient, None, None)
+                .gateways(&two.recipient, None, &HealthFilter::default(), None)
                 .await?
                 .gateways
                 .is_empty()
         );
         assert!(
             assigned
-                .inventory_page(&scale_name, None, Some(&format!("{}.2", two.recipient)))
+                .gateways(
+                    &scale_name,
+                    None,
+                    &HealthFilter::default(),
+                    Some(&format!("{}.2", two.recipient))
+                )
                 .await
                 .is_err()
         );
@@ -693,7 +748,12 @@ mod tests {
         let mut pages = 0;
         loop {
             let page = assigned
-                .inventory_page(&scale_name, Some(true), after.as_deref())
+                .gateways(
+                    &scale_name,
+                    Some(true),
+                    &HealthFilter::default(),
+                    after.as_deref(),
+                )
                 .await?;
             pages += 1;
             assert!(page.gateways.len() <= 50);
@@ -722,7 +782,7 @@ mod tests {
         a.grant(&all_employee, true, None).await?;
         assert!(all.current_route(forbidden).await?.is_none());
         assert!(
-            all.inventory_page(&scale_name, None, None)
+            all.gateways(&scale_name, None, &HealthFilter::default(), None)
                 .await?
                 .gateways
                 .is_empty()

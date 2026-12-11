@@ -46,6 +46,7 @@ export async function render(page) {
       `<section class="instrument"><div class="label">Wake-up reception</div><div class="metric">${g.paused ? "Paused" : "Listening"}</div>
     <div class="flow"><div class="node"><strong>GWA callback</strong><small>${esc(c.callback)}</small></div><span class="flow-arrow">↔</span><div class="node"><strong>Gateway wake-up</strong><small>${esc(c.udp)}</small></div><span class="flow-arrow">↔</span><div class="node"><strong>LMN meter · ${esc(c.protocol)}</strong><small>${esc(c.meter)}</small></div><span class="flow-arrow">→</span><div class="node"><strong>EMT · INFO-REPORT</strong><small>${esc(c.emt)}</small></div></div></section>
     <div class="grid"><section class="panel"><div class="panel-head"><h2>Reception control</h2></div><p class="control-note">${g.paused ? "Incoming wake-ups are being discarded." : "Pausing drops incoming wake-ups. An active order can finish."}</p><button id="reception">${g.paused ? "Resume" : "Pause"} reception</button></section>
+    <section class="panel"><div class="panel-head"><h2>Clock</h2></div><p class="control-note">${g.clock_valid ? "Synchronized. Losing it shows up in the GWA desk at the next state read and raises an alarm." : "Not synchronized. The gateway reports an invalid time until you restore it."}</p><button id="clock">${g.clock_valid ? "Lose" : "Restore"} synchronization</button></section>
     <section class="panel"><div class="panel-head"><h2>Last activity</h2><a href="#events">Event journal →</a></div>${facts(
       [
         ["Phase", esc(g.phase)],
@@ -61,6 +62,13 @@ export async function render(page) {
         : "The meter returned no records for this window.",
     )}</section>`,
     bind() {
+      const clock = $("#clock");
+      clock.onclick = () =>
+        perform(clock, async () => {
+          await api("gateway/clock", { valid: !g.clock_valid });
+          await refresh();
+          notice(g.clock_valid ? "Clock invalid" : "Clock synchronized");
+        });
       const button = $("#reception");
       button.onclick = () =>
         perform(button, async () => {

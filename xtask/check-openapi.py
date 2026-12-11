@@ -8,7 +8,7 @@
 
 The document must validate as OpenAPI 3.1. Every operation needs an
 `operationId`. Read operations declare `x-mcp {tool, level: read}`; writes,
-the session and the document itself declare none, so an agent platform cannot
+the session, the event feed and the document itself declare none, so an agent platform cannot
 expose them (conventions AUT-1, AUT-3). Every 4xx and 5xx answer is RFC 9457
 problem details, and submitting a read takes `Idempotency-Key` (REF-3).
 """
@@ -20,7 +20,7 @@ from openapi_spec_validator import validate
 
 ROOT = Path(__file__).resolve().parents[1]
 PATH = ROOT / "schemas/api/v1/openapi.json"
-UNEXPOSED = {"getSession", "getOpenApi"}
+UNEXPOSED = {"getSession", "getOpenApi", "listEvents"}
 
 document = json.loads(PATH.read_text())
 validate(document)

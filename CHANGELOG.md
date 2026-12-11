@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.0
+
+The desk reads what a gateway reports about itself, raises alarms and publishes both as events.
+
+### Crates
+
+- `smgw-wan`: `management` reads a gateway's whole state, or a log from a record number on, over the pinned callback. `encode` writes the state objects, logs and device information for gateways and simulators. `identification` and `logical_device` derive a gateway's printed number and WAN-API device from its recipient.
+- `gwa-events`: `de.imsys.gateway.state.changed` (the gateway's whole state) and `de.imsys.gateway.alarm.raised`, with typed payloads and schemas. The envelope builds on cloudevents-kit 0.2.
+- `smgw-cls`: metering 0.36.
+
+### Administrator (`gwad`, not published)
+
+- Orders of kind `state`, `system_log` and `calibration_log` read the gateway and end `completed`. The desk's gateway page shows state, alarms and logs; the directory filters by open alarm, invalid clock, silence and firmware. CLI: `gwad submit KEY RECIPIENT --state|--system-log|--calibration-log`.
+- Alarms: an invalid clock, or a log event named in `GWAD_ALARM_EVENTS`, opens one; a dispatcher acknowledges it with a note.
+- `GET /api/v1/events` is a pull feed of the desk's events within the caller's grant, with a cursor and `410` once that event is gone.
+- MCP tools `get_gateway_state` and `list_gateway_log`. Metrics `imsys_gateways`, `imsys_gateways_clock_unsynchronized`, `imsys_gateways_silent` and `imsys_alarms_open`.
+- `erasure@1` also clears the household's visible meters, log arguments, alarm notes and state and alarm events.
+- **Breaking:** event ids are UUIDv7 and need PostgreSQL 18. `deploy/after-restore.sql` is gone: a restored database never reuses an id. `window_start` is absent on state and log orders. Initialize a fresh database with `gwad init`.
+
+### Simulators
+
+- `smgw-sim` answers state and log reads and can lose and restore its clock synchronization. `just demo` opens with one gateway in alarm.
+
 ## 0.8.0
 
 The administrator orders, the gateway delivers: `gwad` never holds a meter value (TR-03109-1 v2.0 §2.2.3, PP-0073 FDP_ACF.1.4).

@@ -168,4 +168,121 @@ describe("the desk", () => {
     );
     expect(document.body.textContent).not.toMatch(/Wh|Import|Meter records/);
   });
+
+  describe("a gateway's state", () => {
+    const recipient = "0e5453540000000001";
+    const gateway = {
+      name: "Demo",
+      recipient,
+      revision: 3,
+      active: true,
+      pin: "a".repeat(64),
+      history: { revisions: [], next: null },
+      installation: null,
+    };
+    const state = {
+      recipient,
+      identification: "ETST0000000001",
+      last_contact: "2026-12-11T08:00:02Z",
+      read_at: "2026-12-11T08:00:00Z",
+      order: "5",
+      state: {
+        manufacturer: "TST",
+        firmware: "1.4.2",
+        clock: { synchronized: false, current_time: "2026-12-11T07:30:00Z" },
+        security_module: { root_certificates: [1], administrator_keys: [2] },
+        firmware_update: "idle",
+      },
+      alarms: [
+        {
+          id: "7",
+          source: "clock",
+          code: null,
+          sequence: null,
+          occurred_at: "2026-12-11T08:00:00Z",
+          raised_at: "2026-12-11T08:00:00Z",
+          acknowledged_by: null,
+          acknowledged_at: null,
+          note: null,
+        },
+      ],
+    };
+    const entry = (sequence: number) => ({
+      sequence,
+      at: "2026-12-11T08:00:00Z",
+      code: "FNN.16004.1",
+      repetitions: null,
+      arguments: [],
+    });
+    const routes = (user = dispatcher) => ({
+      "GET /desk.json": credentialMode,
+      "GET /api/v1/session": { body: user },
+      [`GET /api/v1/gateways/${recipient}`]: { body: gateway },
+      [`GET /api/v1/gateways/${recipient}/state`]: { body: state },
+      [`GET /api/v1/gateways/${recipient}/log`]: {
+        body: { entries: [entry(9), entry(4)], next: null },
+      },
+    });
+
+    it("shows clock drift, lost log entries and what erasure removed", async () => {
+      serve(routes());
+      desk(`#gateway/${recipient}`);
+      expect(await screen.findByText(/30 min behind the desk/)).toBeTruthy();
+      expect(await screen.findByText("4 older entries lost")).toBeTruthy();
+      expect(screen.getByText("Erased with the household")).toBeTruthy();
+    });
+
+    it("refreshes the state with one order and its dispatch", async () => {
+      const calls = serve({
+        ...routes(),
+        "POST /api/v1/orders": { status: 201, body: { id: "11" } },
+        "POST /api/v1/orders/11/dispatches": { status: 202, body: { number: 1 } },
+      });
+      desk(`#gateway/${recipient}`);
+      await userEvent.click(await screen.findByRole("button", { name: "Refresh state" }));
+      await waitFor(() => expect(window.location.hash).toMatch(/^#order\/11\?/));
+      const posts = calls.filter((c) => c.method === "POST");
+      expect(posts).toHaveLength(2);
+      const body = await posts[0]?.clone().json();
+      expect(body).toMatchObject({ kind: "state", revision: 3, recipient });
+      expect(body).not.toHaveProperty("window_start");
+      expect(await posts[1]?.clone().json()).toEqual({ after: 0 });
+    });
+
+    it("closes an alarm with a note", async () => {
+      const calls = serve({
+        ...routes(),
+        "POST /api/v1/alarms/7/acknowledge": { body: null },
+      });
+      desk(`#gateway/${recipient}`);
+      await userEvent.click(await screen.findByText("Acknowledge"));
+      await userEvent.type(screen.getByLabelText("What was done"), "NTP restored");
+      await userEvent.click(screen.getByRole("button", { name: "Close alarm" }));
+      await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+      const post = calls.find((c) => c.method === "POST");
+      expect(await post?.clone().json()).toEqual({ note: "NTP restored" });
+    });
+
+    it("gives a viewer no read and no acknowledgement (SR-004)", async () => {
+      serve(routes({ ...dispatcher, writable: false }));
+      desk(`#gateway/${recipient}`);
+      await screen.findByText(/30 min behind/);
+      expect(screen.queryByRole("button", { name: "Refresh state" })).toBeNull();
+      expect(screen.queryByText("Acknowledge")).toBeNull();
+    });
+
+    it("narrows the directory to silent gateways", async () => {
+      const calls = serve({
+        ...routes(),
+        "GET /api/v1/gateways": { body: { gateways: [], next: null } },
+      });
+      desk("#routes?health=silent");
+      await screen.findByText(/No gateways match/);
+      const list = calls.find((c) => new URL(c.url).pathname === "/api/v1/gateways");
+      const query = new URL(list?.url ?? "").searchParams;
+      const age = Date.now() - Date.parse(query.get("contact_before") ?? "");
+      expect(Math.round(age / 3_600_000)).toBe(24);
+      expect(query.has("health")).toBe(false);
+    });
+  });
 });

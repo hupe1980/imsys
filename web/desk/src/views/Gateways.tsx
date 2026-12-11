@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FormEvent } from "react";
-import { api, data } from "../api/client";
+import { api, data, type Schemas } from "../api/client";
+import { instant } from "../format";
 import { go, link } from "../route";
 import { useUser } from "../session";
 import {
@@ -17,15 +18,51 @@ import {
   Table,
   Title,
 } from "../ui";
+import { GatewayState } from "./GatewayState";
 import { Loading, Unavailable } from "./Unavailable";
 
 const state = (active: boolean) => <Pill state={active ? "active" : "retired"} />;
 
+function Health({ gateway }: { gateway: Schemas["GatewaySummary"] }) {
+  const clock = gateway.clock_synchronized;
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {gateway.open_alarms ? <Pill state="alarm" /> : null}
+      {clock === null ? (
+        <span className="text-muted">Not read</span>
+      ) : clock ? (
+        gateway.open_alarms ? null : (
+          <Pill state="synchronized" />
+        )
+      ) : (
+        <Pill state="unsynchronized" />
+      )}
+    </span>
+  );
+}
+
+/** What needs attention, by name and as the API's filters. */
+const healthFilters: Record<string, [string, () => Record<string, string>]> = {
+  alarm: ["Open alarm", () => ({ alarm: "open" })],
+  clock: ["Clock not synchronized", () => ({ clock: "unsynchronized" })],
+  silent: [
+    "No contact for 24 hours",
+    () => ({ contact_before: `${new Date(Date.now() - 86_400_000).toISOString().slice(0, 19)}Z` }),
+  ],
+};
+
 export function Gateways({ query }: { query: URLSearchParams }) {
-  const filters = Object.fromEntries(query);
+  const health = query.get("health") ?? "";
   const page = useQuery({
-    queryKey: ["gateways", filters],
-    queryFn: () => data(api.GET("/gateways", { params: { query: filters } })),
+    queryKey: ["gateways", query.toString()],
+    queryFn: () => {
+      const { health: _, ...filters } = Object.fromEntries(query);
+      return data(
+        api.GET("/gateways", {
+          params: { query: { ...filters, ...healthFilters[health]?.[1]() } },
+        }),
+      );
+    },
   });
   const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -37,6 +74,8 @@ export function Gateways({ query }: { query: URLSearchParams }) {
         {
           search: String(form.get("search") ?? "").trim(),
           status: String(form.get("status") ?? ""),
+          health: String(form.get("health") ?? ""),
+          firmware: String(form.get("firmware") ?? "").trim(),
         },
       ),
     );
@@ -53,7 +92,7 @@ export function Gateways({ query }: { query: URLSearchParams }) {
             name="search"
             maxLength={128}
             defaultValue={query.get("search") ?? ""}
-            placeholder="Name prefix or full recipient"
+            placeholder="Name or recipient"
           />
           <Choice
             label="Inventory status"
@@ -65,7 +104,26 @@ export function Gateways({ query }: { query: URLSearchParams }) {
               ["retired", "Retired"],
             ]}
           />
-          <Button type="submit">Search gateways</Button>
+          <Choice
+            label="Needs attention"
+            name="health"
+            value={health}
+            options={[
+              ["", "Any health"],
+              ...Object.entries(healthFilters).map(([key, [text]]): [string, string] => [
+                key,
+                text,
+              ]),
+            ]}
+          />
+          <Field
+            label="Firmware"
+            name="firmware"
+            maxLength={256}
+            defaultValue={query.get("firmware") ?? ""}
+            placeholder="Exact version"
+          />
+          <Button type="submit">Search</Button>
           {query.size ? (
             <ActionLink tone="quiet" href="#routes">
               Clear filters
@@ -78,7 +136,7 @@ export function Gateways({ query }: { query: URLSearchParams }) {
               {gateways.length} {gateways.length === 1 ? "gateway" : "gateways"} on this page
             </p>
             <Table
-              headers={["Gateway", "Recipient", "Status", "Revision"]}
+              headers={["Gateway", "Health", "Firmware", "Last contact (UTC)", "Status"]}
               empty={
                 query.size
                   ? "No gateways match these filters. Clear filters to see all assigned gateways."
@@ -87,16 +145,18 @@ export function Gateways({ query }: { query: URLSearchParams }) {
               rows={gateways.map((gateway) => ({
                 key: gateway.recipient,
                 cells: [
-                  <a
-                    key="n"
-                    className="font-medium"
-                    href={link(`gateway/${gateway.recipient}`, query)}
-                  >
-                    {gateway.name}
-                  </a>,
-                  <code key="r">{gateway.recipient}</code>,
+                  <span key="n" className="flex flex-col">
+                    <a className="font-medium" href={link(`gateway/${gateway.recipient}`, query)}>
+                      {gateway.name}
+                    </a>
+                    <span className="text-xs text-muted">
+                      <code>{gateway.recipient}</code> · Rev {gateway.revision}
+                    </span>
+                  </span>,
+                  <Health key="h" gateway={gateway} />,
+                  gateway.firmware ?? "—",
+                  gateway.last_contact ? instant(gateway.last_contact) : "Never",
                   state(gateway.active),
-                  gateway.revision,
                 ],
               }))}
             />
@@ -186,6 +246,7 @@ export function Gateway({ recipient, query }: { recipient: string; query: URLSea
           ) : null}
         </Actions>
       </Panel>
+      <GatewayState recipient={recipient} revision={g.revision} active={g.active} />
       <Panel title="Revision history">
         <Table
           headers={["Revision", "Change", "Receipt"]}

@@ -293,6 +293,18 @@ def run(bins, work, stack):
     delivered(emt, [900, 1800])
     print("Ordered the window starting at UTC 900; the gateway delivered it to the EMT.", flush=True)
 
+    # 040: the same callback carries the administrator's reads of the gateway itself.
+    for option, kind in [("--state", "state"), ("--system-log", "system_log"),
+                         ("--calibration-log", "calibration_log")]:
+        output = command("submit", prefix + kind, recipient, option).stdout
+        read_id = re.fullmatch(rf"ORDER id=([1-9][0-9]*) kind={kind} state=pending revision=1\n", output)[1]
+        reading, packet = job(read_id)
+        relay.sendto(packet, udp)
+        reading.finish()
+        assert f"ORDER id={read_id} kind={kind} state=completed revision=1" in reading.log, reading.log
+    command("submit", prefix + "no-window", recipient, "--state", "--window-start", "900", expected=1)
+    print("Read the gateway's state and both logs over the WAN-API on its pinned callback.", flush=True)
+
     device.stop()
     with socket.socket() as observer:
         observer.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -557,7 +569,8 @@ def run(bins, work, stack):
         "subscribers": [{"name": "meterstore", "url": sink.url, "key": "keys/meterstore.whsec"}],
     })
     desk, origin = start_desk("--ops-listen", AUTO)
-    completed = sink.wait(lambda e: e["id"] == f"order-{recovering}-accepted")
+    completed = sink.wait(lambda e: e["type"] == "de.imsys.gateway.delivery.accepted"
+                          and e["data"]["order"] == int(recovering))
     assert completed["type"] == "de.imsys.gateway.delivery.accepted"
     assert (completed["dataclassification"], completed["dataregulation"], completed["datacategory"]) == \
         ("confidential", "GDPR", "standard")
@@ -566,6 +579,15 @@ def run(bins, work, stack):
     assert completed["data"]["kind"] == "historic" and "readings" not in completed["data"]
     # SR-011 (037): the event names the employee whose dispatch woke the gateway (CE-10).
     assert (completed["authtype"], completed["authid"]) == ("user", prefix + "-dispatch"), completed
+    # SR-007, SR-008 (040): the pull feed gives a viewer its gateway's events in the same shape.
+    feed = api(origin, assigned, "v1/events?limit=500")
+    assert completed in feed["items"] and feed["next_cursor"] == feed["items"][-1]["id"]
+    assert all(e["data"]["gateway"] == recipient for e in feed["items"]), feed
+    state = [e for e in feed["items"] if e["type"] == "de.imsys.gateway.state.changed"]
+    assert state[-1]["data"]["state"]["clock"]["synchronized"] and not state[-1]["data"]["active"]
+    follow = api(origin, assigned, "v1/events?cursor=" + feed["next_cursor"])
+    assert follow == {"items": [], "next_cursor": feed["next_cursor"]}
+    assert api(origin, unassigned, "v1/events")["items"] == []
     erasure = {
         "specversion": "1.0", "id": f"dsar-{prefix[:12]}", "type": "de.esales.party.erased",
         "source": "https://estate.example/tenants/lab/esales",
@@ -585,6 +607,12 @@ def run(bins, work, stack):
     assert post(events_url, sender_key, erasure) == (202, {"outcome": "duplicate"})
     assert "ERASED metering point removed" in command("get", recovering).stdout
     assert command("installation", "get", recipient).stdout == "INSTALLATION none\n"
+    api(origin, assigned, "v1/events?cursor=" + feed["next_cursor"], status=410)
+    # Orders placed before the gateway was bound to the household name only the gateway.
+    left = api(origin, assigned, "v1/events?limit=500")["items"]
+    assert all(e["type"].startswith("de.imsys.gateway.delivery.") and "metering_point" not in e["data"]
+               for e in left), left
+    assert "meters" not in api(origin, assigned, f"v1/gateways/{recipient}/state")["state"]
     # A shared test database may still deliver other runs' events; pick this erasure's.
     confirmed = sink.wait(lambda e: e["type"] == "de.imsys.erasure.confirmed"
                           and e["data"]["erasure"] == erasure["id"])

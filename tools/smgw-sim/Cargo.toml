@@ -1,6 +1,6 @@
 [package]
 name = "smgw-sim"
-description = "Smart meter gateway simulator: verifies wake-ups, answers WAN-API orders and delivers sealed values to its EMT"
+description = "Smart meter gateway simulator: verifies wake-ups, answers WAN-API orders and state reads, and delivers sealed values to its EMT"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -17,4 +17,5 @@ smgw-wan = { workspace = true, features = ["transport", "cms"] }
 smgw-sec = { workspace = true, features = ["openssl"] }
 smgw-lmn = { workspace = true, features = ["loopback-client"] }
 openssl.workspace = true
+time = { version = "0.3", features = ["formatting"] }
 tokio.workspace = true

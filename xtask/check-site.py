@@ -16,6 +16,8 @@ class Page(HTMLParser):
         self.refs = []
         self.canonical = None
         self.description = None
+        self.structured = []
+        self._json = False
         self.feed(path.read_text(encoding="utf-8"))
 
     def handle_starttag(self, tag, attrs):
@@ -26,9 +28,15 @@ class Page(HTMLParser):
             self.description = attrs.get("content")
         if tag == "link" and attrs.get("rel") == "canonical":
             self.canonical = attrs.get("href")
+        self._json = tag == "script" and attrs.get("type") == "application/ld+json"
         for attribute in ("href", "src"):
             if attrs.get(attribute):
                 self.refs.append(attrs[attribute])
+
+    def handle_data(self, data):
+        if self._json:
+            self.structured.append(json.loads(data))
+            self._json = False
 
 
 def main():
@@ -50,14 +58,18 @@ def main():
         route = "" if route == "." else route + "/"
         page = read(path)
         url = base + route
-        if url not in indexed or page.canonical != url or not page.description:
-            raise SystemExit(f"{path}: check sitemap, canonical URL and description")
+        if url not in indexed or page.canonical != url or not page.description or not page.structured:
+            raise SystemExit(f"{path}: check sitemap, canonical URL, description and structured data")
+        if len(page.description) > 160:
+            raise SystemExit(f"{path}: search results cut a description after 160 characters")
         for ref in page.refs:
             resolved = urlsplit(urljoin(url, ref))
             if resolved.netloc != urlsplit(base).netloc:
                 continue
             prefix = urlsplit(base).path
             if not resolved.path.startswith(prefix):
+                if urlsplit(ref).netloc:
+                    continue  # another project on the same Pages host
                 raise SystemExit(f"{path}: link leaves project base: {ref}")
             target = output / unquote(resolved.path[len(prefix):])
             if target.is_dir():
@@ -72,13 +84,15 @@ def main():
 
 
 def check_readmes(root):
-    """Relative links in tracked Markdown outside the site resolve to a file or directory."""
+    """Relative links and images in tracked Markdown outside the site resolve to a file or directory."""
     files = subprocess.check_output(["git", "ls-files", "*.md"], text=True, cwd=root).split()
     for name in files:
         if name.startswith("site/content/"):
             continue
         path = root / name
-        for target in re.findall(r"\]\(([^)\s#]+)(?:#[^)]*)?\)", path.read_text(encoding="utf-8")):
+        for target in re.findall(
+            r"""(?:\]\(|(?:href|src|srcset)=")([^)\s#"]+)""", path.read_text(encoding="utf-8")
+        ):
             if not re.match(r"[a-z]+:", target) and not (path.parent / target).exists():
                 raise SystemExit(f"{name}: missing link target {target}")
 

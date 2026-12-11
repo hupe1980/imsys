@@ -1,0 +1,49 @@
+{
+  "authid": "e-1042",
+  "authtype": "user",
+  "data": {
+    "active": true,
+    "gateway": "0e5453540000000001",
+    "identification": "ETST0000000001",
+    "last_contact": "2026-11-30T06:50:02Z",
+    "revision": 3,
+    "state": {
+      "clock": {
+        "current_time": "2026-11-30T06:50:01Z",
+        "last_sync": "2026-11-30T06:45:00Z",
+        "synchronized": true
+      },
+      "firmware": "1.4.2",
+      "firmware_update": "idle",
+      "manufacturer": "TST",
+      "meters": [
+        {
+          "identification": "EMH12345678",
+          "last_seen": "2026-11-30T06:49:40Z"
+        }
+      ],
+      "read_at": "2026-11-30T06:50:02Z",
+      "security_module": {
+        "administrator_keys": [
+          13,
+          14
+        ],
+        "external_authentication": true,
+        "root_certificates": [
+          11
+        ]
+      }
+    }
+  },
+  "datacategory": "standard",
+  "dataclassification": "confidential",
+  "datacontenttype": "application/json",
+  "dataregulation": "GDPR",
+  "dataschema": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.state.changed.json",
+  "id": "0193a1b2-0006-7e4f-8a9b-0c1d2e3f4a5b",
+  "partitionkey": "gateway:0e5453540000000001",
+  "source": "https://gwa.example/tenants/lab/imsys",
+  "specversion": "1.0",
+  "time": "2026-11-30T06:50:02Z",
+  "type": "de.imsys.gateway.state.changed"
+}

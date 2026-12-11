@@ -69,7 +69,7 @@ impl Object {
         }
     }
 
-    const fn class(self) -> (&'static str, &'static str, &'static str) {
+    pub(crate) const fn class(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::TimeSync => (TIME_SYNC, "32845", "0"),
             Self::SecurityModule => (SECURITY_MODULE, "32783", "1"),

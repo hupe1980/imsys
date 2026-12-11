@@ -114,6 +114,12 @@ impl EventType {
             "de.imsys.gateway.delivery.superseded" => {
                 include_str!("../schemas/de.imsys.gateway.delivery.superseded.json")
             }
+            "de.imsys.gateway.alarm.raised" => {
+                include_str!("../schemas/de.imsys.gateway.alarm.raised.json")
+            }
+            "de.imsys.gateway.state.changed" => {
+                include_str!("../schemas/de.imsys.gateway.state.changed.json")
+            }
             _ => unreachable!("every catalogued type has a published schema"),
         }
     }
@@ -284,6 +290,9 @@ macro_rules! catalogue {
 }
 
 catalogue! {
+    /// A gateway reported an invalid clock, or logged an event the operator
+    /// watches.
+    ALARM_RAISED = "de.imsys.gateway.alarm.raised";
     /// A gateway accepted a delivery order and sends the readings, signed and
     /// encrypted, to the EMT named in its processing profile.
     DELIVERY_ACCEPTED = "de.imsys.gateway.delivery.accepted";
@@ -293,6 +302,9 @@ catalogue! {
     /// An operator replaced a pending order with a successor after the
     /// gateway's target changed. The successor's outcome follows as its own event.
     DELIVERY_SUPERSEDED = "de.imsys.gateway.delivery.superseded";
+    /// Everything the desk holds about a gateway, after a state read or an
+    /// inventory change. The latest event per gateway replaces all earlier ones.
+    STATE_CHANGED = "de.imsys.gateway.state.changed";
 }
 
 #[cfg(test)]

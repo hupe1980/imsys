@@ -2,11 +2,11 @@
 
 > **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
 
-imsys is a Rust workspace for German smart meter gateway (SMGW) administration under BSI TR-03109: `gwad`, a reference gateway administrator (GWA) with a browser desk, the published crates other administrators build on, and simulators of the meter, the gateway and the EMT that run the whole exchange with fixture credentials.
+imsys is a Rust workspace for German smart meter gateway (SMGW) administration under BSI TR-03109: `gwad`, a reference gateway administrator (GWA) with a browser desk, the published crates other administrators build on, and simulators of the meter, the gateway and the EMT that run the whole exchange with fixture credentials. Run `gwad` as it is, or [build your own administrator](site/content/guide/service-kit.md) on the same crates.
 
-The administrator orders, the gateway delivers. Under TR-03109-1 v2.0 §2.2.3 and PP-0073 FDP_ACF.1.4 the administrator never sees a reading: the gateway signs and encrypts the values and sends them straight to the external market participant (EMT). The desk records only the gateway's answer.
+The administrator orders, the gateway delivers. Under TR-03109-1 v2.0 §2.2.3 and PP-0073 FDP_ACF.1.4 the administrator never sees a reading: the gateway signs and encrypts the values and sends them straight to the external market participant (EMT). The desk records the gateway's answer, and reads what the gateway reports about itself: clock, firmware, visible meters, system and calibration logs. It raises an alarm when a clock is wrong or a watched event occurs.
 
-<a href="site/static/img/desk-order-light.webp" title="Open full size"><picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-order-dark.webp"><img src="site/static/img/desk-order-light.webp" alt="The GWA desk showing order #1: a historic export the gateway accepted and delivered to its EMT, with its completed dispatch receipt" width="1280"></picture></a>
+<a href="site/static/img/desk-gateways-light.webp" title="Open full size"><picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-gateways-dark.webp"><img src="site/static/img/desk-gateways-light.webp" alt="The GWA desk's gateway directory with health and firmware filters; the workshop gateway has an open alarm and an unsynchronized clock" width="1280"></picture></a>
 
 ## Quick start
 
@@ -15,11 +15,11 @@ just doctor      # what is missing, with the fix
 just demo        # the seeded desk, two simulated gateways and their meters; Ctrl-C stops it
 ```
 
-Open the private links it prints. Advance the register in **mME**, pause reception or inspect events in **SMGW**, and dispatch the pending order in **GWA** as `demo-dispatcher`. The gateway reads its meter and delivers the values to the **EMT**, which shows them exactly. The two gateways read their meters over DLMS and SML and call one GWA listener. `just demo-down` removes what a killed demo left behind.
+Open the private links it prints. Advance the register in **mME**, pause reception or inspect events in **SMGW**, and dispatch the pending order in **GWA** as `demo-dispatcher`. The gateway reads its meter and delivers the values to the **EMT**, which shows them exactly. In **Gateway directory**, open the workshop gateway: its clock is off, and its alarm waits for a note. The two gateways read their meters over DLMS and SML and call one GWA listener. `just demo-down` removes what a killed demo left behind.
 
 | GWA desk: orders and their outcome | EMT: the values the gateway delivered |
 | --- | --- |
-| <a href="site/static/img/desk-orders-light.webp" title="Open full size"><picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-orders-dark.webp"><img src="site/static/img/desk-orders-light.webp" alt="The orders list with status tabs, a recipient lookup and two historic exports of the demo gateway" width="640"></picture></a> | <a href="site/static/img/emt-light.webp" title="Open full size"><picture><img src="site/static/img/emt-light.webp" alt="The EMT console: the latest delivery with three quarter-hour values in Wh, signed by the demo gateway" width="640"></picture></a> |
+| <a href="site/static/img/desk-orders-light.webp" title="Open full size"><picture><source media="(prefers-color-scheme: dark)" srcset="site/static/img/desk-orders-dark.webp"><img src="site/static/img/desk-orders-light.webp" alt="The orders list with status tabs, a recipient lookup, deliveries, and state and log reads" width="640"></picture></a> | <a href="site/static/img/emt-light.webp" title="Open full size"><picture><img src="site/static/img/emt-light.webp" alt="The EMT console: the latest delivery with three quarter-hour values in Wh, signed by the demo gateway" width="640"></picture></a> |
 
 Select an image to open it at full size.
 
@@ -34,9 +34,9 @@ For a standalone GWA, grant each employee viewer or dispatcher access to their r
 
 | Part | Role |
 | --- | --- |
-| [gwad](services/gwad/) | The reference administrator, built on the crates below: send a signed wake-up, order a delivery over the gateway’s pinned callback, record its answer, and serve the REST API, read-only MCP tools and the desk. Released as the attested image `ghcr.io/hupe1980/imsys-gwad`. [Build your own](site/content/guide/service-kit.md) |
+| [gwad](services/gwad/) | The reference administrator, built on the crates below: send a signed wake-up, order a delivery or read the gateway's state over its pinned callback, record the answer, raise alarms, and serve the REST API, read-only MCP tools and the desk. Released as the attested image `ghcr.io/hupe1980/imsys-gwad`. [Build your own](site/content/guide/service-kit.md) |
 | [desk](web/desk/) | The GWA desk in React and TypeScript, typed by the published OpenAPI document. |
-| [smgw-sim](tools/smgw-sim/) | Tool: simulate the gateway: verify wake-ups, answer orders, read its commissioned DLMS or SML meter and deliver the values to its EMT. |
+| [smgw-sim](tools/smgw-sim/) | Tool: simulate the gateway: verify wake-ups, answer orders and state reads, read its commissioned DLMS or SML meter and deliver the values to its EMT. |
 | [emt-sim](tools/emt-sim/) | Tool: simulate the external market participant that receives the gateway's signed, encrypted deliveries and shows their exact values. |
 | [mme-sim](tools/mme-sim/) | Tool: simulate a German *moderne Messeinrichtung* (mME) with a cumulative energy register and local consumption history, over DLMS/COSEM or SML. |
 | [schemas](schemas/) | The published OpenAPI document and event schemas. |
@@ -52,8 +52,8 @@ For a standalone GWA, grant each employee viewer or dispatcher access to their r
 | [smgw-lmn](crates/smgw-lmn/) | DLMS/COSEM, SML and OMS gas meter acquisition into TAF 15 |
 | [smgw-cls](crates/smgw-cls/) | CLS sessions, IEC 61850, EEBUS controls and CLS.EEDI over MQTT |
 | [smgw](crates/smgw/) | Gateway composition and wake-up verification |
-| [smgw-wan](crates/smgw-wan/) | WAN-API 2.0.0 delivery orders and refusals, gateway state, [device information](site/content/guide/device-info.md), the administrator's wake-up and pinned callback exchange, INFO-REPORT sealing and opening |
-| [gwa-events](crates/gwa-events/) | The desk's CloudEvents: type names, closed schemas, GDPR classification, typed data and a strict envelope. [Events and erasure](site/content/guide/events.md) |
+| [smgw-wan](crates/smgw-wan/) | WAN-API 2.0.0 delivery orders and refusals, gateway state and log reads, [device information](site/content/guide/device-info.md), the administrator's wake-up and pinned callback exchange, INFO-REPORT sealing and opening |
+| [gwa-events](crates/gwa-events/) | The desk's CloudEvents for deliveries, gateway state and alarms: type names, closed schemas, GDPR classification, typed data and a strict envelope. [Events and erasure](site/content/guide/events.md) |
 | [gwa-service](crates/gwa-service/) | A desk's HTTP shell: problem details, the loopback guard, security headers, the desk's files, MCP tools from OpenAPI and RFC 9068 platform tokens. [Build your own administrator](site/content/guide/service-kit.md) |
 
 The libraries build on Rust 1.90 (`gwa-events` on 1.85); `gwad` needs 1.94.

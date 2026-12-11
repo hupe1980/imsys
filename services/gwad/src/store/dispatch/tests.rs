@@ -1,6 +1,7 @@
 use super::*;
 use crate::store::Kind;
 use crate::store::tests::refuse_events;
+use smgw_wan::transport::Answer;
 use smgw_wan::trigger::Refusal;
 
 pub(in crate::store) async fn test_worker(
@@ -52,7 +53,9 @@ pub(in crate::store) async fn test_worker(
         .bind(pid)
         .execute(&mut db.db)
         .await?;
-    let dead = first.guard_exchange(std::future::pending()).await;
+    let dead = first
+        .guard_exchange(std::future::pending::<std::io::Result<Answer>>())
+        .await;
     assert!(dead.is_err());
     assert!(
         first
@@ -80,7 +83,7 @@ pub(in crate::store) async fn test_worker(
     assert_eq!(desk.receipt(id, 1).await?.unwrap().attempts, 1);
     make_due(&mut db, id).await?;
     assert_eq!(next.claim(true, 112).await?, Some(112));
-    next.transient_failure().await?;
+    next.failed_attempt(false).await?;
     let retry = desk.receipt(id, 1).await?.unwrap();
     assert_eq!(retry.state, "retry_wait");
     let delay:bool=sqlx::query_scalar("SELECT next_eligible_at>=clock_timestamp()+interval '29s' FROM gwad.dispatch_receipts WHERE job_id=$1 AND number=1")
@@ -88,7 +91,7 @@ pub(in crate::store) async fn test_worker(
     assert!(delay);
     make_due(&mut db, id).await?;
     assert_eq!(next.claim(true, 113).await?, Some(113));
-    next.transient_failure().await?;
+    next.failed_attempt(false).await?;
     assert_eq!(
         desk.receipt(id, 1).await?.unwrap().reason.as_deref(),
         Some("attempts_exhausted")

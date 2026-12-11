@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.state.changed.json",
+  "title": "de.imsys.gateway.state.changed",
+  "description": "Everything the desk holds about a gateway, sent after each state read and each inventory change. The latest event per gateway replaces all earlier ones. It names no metering point and carries no reading (TR-03109-1 v2.0 §2.2.3). Personal data: confidential, GDPR, standard.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "gateway",
+    "identification",
+    "revision",
+    "active"
+  ],
+  "properties": {
+    "gateway": {
+      "description": "The gateway's wake-up recipient, 18 lowercase hex digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{18}$"
+    },
+    "identification": {
+      "description": "The gateway's DIN 43863-5 identification, for example ETST0000000001: medium, FLAG, fabrication block and number.",
+      "type": "string",
+      "pattern": "^E[A-Z]{3}[0-9A-F]{2}[0-9]{8,10}$"
+    },
+    "revision": {
+      "description": "The inventory revision in force.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "active": {
+      "description": "False once the gateway is retired.",
+      "type": "boolean"
+    },
+    "last_contact": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "When the gateway last answered an order. Absent before its first answer."
+    },
+    "state": {
+      "description": "What the gateway reported about itself in one read. Absent before the first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "read_at",
+        "manufacturer",
+        "firmware",
+        "clock",
+        "security_module",
+        "firmware_update"
+      ],
+      "properties": {
+        "read_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+          "description": "When the desk read it."
+        },
+        "manufacturer": {
+          "type": "string"
+        },
+        "firmware": {
+          "type": "string"
+        },
+        "clock": {
+          "description": "The gateway's view of its clock.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "synchronized",
+            "current_time"
+          ],
+          "properties": {
+            "synchronized": {
+              "description": "The gateway considers its time valid.",
+              "type": "boolean"
+            },
+            "current_time": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+              "description": "Its time when it answered."
+            },
+            "last_sync": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+              "description": "Its last successful synchronization."
+            }
+          }
+        },
+        "security_module": {
+          "description": "Key references in the security module; never key material.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root_certificates",
+            "administrator_keys"
+          ],
+          "properties": {
+            "root_certificates": {
+              "description": "Root certificates.",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "administrator_keys": {
+              "description": "The administrator's keys.",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "external_authentication": {
+              "type": "boolean"
+            }
+          }
+        },
+        "firmware_update": {
+          "description": "The firmware update process as the gateway names it, for example `idle`.",
+          "type": "string"
+        },
+        "meters": {
+          "description": "The wM-Bus meters the gateway sees, named by FLAG and serial. One whose address yields no FLAG is left out. Absent once the household was erased.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "identification",
+              "last_seen"
+            ],
+            "properties": {
+              "identification": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}[0-9]{8}$"
+              },
+              "last_seen": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+                "description": "When the gateway last received it."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

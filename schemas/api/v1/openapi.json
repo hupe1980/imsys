@@ -3,8 +3,8 @@
   "info": {
     "title": "imsys gateway administration desk",
     "version": "1",
-    "summary": "Order smart meter gateways to deliver to their EMT, dispatch the orders and follow their outcome.",
-    "description": "The REST API of `gwad`, the operator desk of a smart meter gateway administrator. A consumer submits a delivery order for a commissioned gateway with its own `client_reference`, an employee with the dispatcher role dispatches it, and the outcome arrives as a signed CloudEvent carrying the same reference (`de.imsys.gateway.delivery.accepted`, `…failed`, `…superseded`; see https://hupe1980.github.io/imsys/guide/events/).\n\n**No values.** The gateway sends the readings, signed and encrypted, to the external market participant (EMT) its processing profile names. The administrator never receives, stores or shows them (TR-03109-1 v2.0 §2.2.3); an order records only the gateway's answer.\n\n**Idempotency.** `submitOrder` takes `client_reference` in the body and the same value in `Idempotency-Key` (conventions REF-1 to REF-5). A repeat with the same content returns the original order with `201`. The same reference with other content is refused with `422`, a missing or differing header with `400`, a repeat that cannot wait for the first with `409`. References belong to the authenticated employee and are remembered as long as the order exists; orders are never deleted, so the window exceeds 30 days.\n\n**Errors** are RFC 9457 problem details.\n\n**Agents.** Read operations declare `x-mcp` with level `read`. Submitting, dispatching and superseding declare none and are not exposed to an agent (AUT-1, AUT-3). The desk runs no model.",
+    "summary": "Order smart meter gateways to deliver to their EMT, read their state and logs, and follow the outcome.",
+    "description": "The REST API of `gwad`, the operator desk of a smart meter gateway administrator. A consumer submits an order for a commissioned gateway with its own `client_reference`, and an employee with the dispatcher role dispatches it. A delivery's outcome arrives as a signed CloudEvent carrying the same reference; a state order changes what `getGatewayState` and `de.imsys.gateway.state.changed` report (see https://hupe1980.github.io/imsys/guide/events/). Events come as webhooks, or from `listEvents`.\n\n**No values.** The gateway sends the readings, signed and encrypted, to the external market participant (EMT) its processing profile names. The administrator never receives, stores or shows them (TR-03109-1 v2.0 §2.2.3); an order records only the gateway's answer.\n\n**Idempotency.** `submitOrder` takes `client_reference` in the body and the same value in `Idempotency-Key` (conventions REF-1 to REF-5). A repeat with the same content returns the original order with `201`. The same reference with other content is refused with `422`, a missing or differing header with `400`, a repeat that cannot wait for the first with `409`. References belong to the authenticated employee and are remembered as long as the order exists; orders are never deleted, so the window exceeds 30 days.\n\n**Errors** are RFC 9457 problem details.\n\n**Agents.** Read operations declare `x-mcp` with level `read`. Submitting, dispatching, superseding, acknowledging and the event feed declare none and are not exposed to an agent (AUT-1, AUT-3). The desk runs no model.",
     "license": {
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
@@ -27,11 +27,15 @@
   "tags": [
     {
       "name": "orders",
-      "description": "Delivery orders to commissioned gateways and their dispatch receipts. The gateway sends the readings to its EMT; the desk records only the gateway's answer."
+      "description": "Orders to commissioned gateways and their dispatch receipts. A delivery's readings go to the EMT; the desk records only the gateway's answer. State and log orders read what the gateway reports about itself."
     },
     {
       "name": "gateways",
-      "description": "The commissioned gateway directory"
+      "description": "The commissioned gateway directory, with each gateway's state, logs and alarms"
+    },
+    {
+      "name": "events",
+      "description": "The desk's CloudEvents as a pull feed"
     },
     {
       "name": "desk",
@@ -45,12 +49,19 @@
         "tags": [
           "orders"
         ],
-        "summary": "List delivery orders in the employee's assignments, newest first",
+        "summary": "List orders in the employee's assignments, newest first",
         "x-mcp": {
           "tool": "list_orders",
           "level": "read"
         },
         "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/OrderKind"
+            }
+          },
           {
             "name": "state",
             "in": "query",
@@ -59,6 +70,7 @@
               "enum": [
                 "pending",
                 "accepted",
+                "completed",
                 "failed",
                 "superseded"
               ]
@@ -143,15 +155,15 @@
             "$ref": "#/components/responses/Timeout"
           }
         },
-        "description": "Orders the caller may see, newest first, 50 per page. Filter by `state`, by the latest receipt's `dispatch_state`, or by gateway `recipient`. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts."
+        "description": "Orders the caller may see, newest first, 50 per page. Filter by `kind`, by `state`, by the latest receipt's `dispatch_state`, or by gateway `recipient`. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts."
       },
       "post": {
         "operationId": "submitOrder",
         "tags": [
           "orders"
         ],
-        "summary": "Order a commissioned gateway to deliver to its EMT",
-        "description": "Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.",
+        "summary": "Order a commissioned gateway to deliver or to report its state",
+        "description": "Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.",
         "x-idempotency": {
           "header": "Idempotency-Key",
           "body": "client_reference",
@@ -591,6 +603,46 @@
             }
           },
           {
+            "name": "contact_before",
+            "in": "query",
+            "description": "Only gateways that last answered an order before this instant, or never.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "clock",
+            "in": "query",
+            "description": "Only gateways whose last state read reported an invalid clock.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "unsynchronized"
+              ]
+            }
+          },
+          {
+            "name": "firmware",
+            "in": "query",
+            "description": "Only gateways that last reported exactly this firmware version.",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "alarm",
+            "in": "query",
+            "description": "Only gateways with an alarm nobody has acknowledged.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open"
+              ]
+            }
+          },
+          {
             "name": "after",
             "in": "query",
             "description": "Cursor from `next`.",
@@ -626,7 +678,7 @@
             "$ref": "#/components/responses/Timeout"
           }
         },
-        "description": "Gateways the caller may see, ordered by name, 50 per page. `search` matches the start of a name or an exact recipient. Pass `next` as `after` for the next page. Call `get_gateway` for one gateway's history and installation."
+        "description": "Gateways the caller may see, ordered by name, 50 per page, with their last contact, clock, firmware and open alarms. `search` matches the start of a name or an exact recipient; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported."
       }
     },
     "/gateways/{recipient}": {
@@ -693,6 +745,276 @@
           }
         },
         "description": "One gateway: its name, active revision and certificate pin, its revision history, and the metering point and units bound to it."
+      }
+    },
+    "/gateways/{recipient}/state": {
+      "get": {
+        "operationId": "getGatewayState",
+        "tags": [
+          "gateways"
+        ],
+        "summary": "Show what a gateway last reported about itself, and its alarms",
+        "x-mcp": {
+          "tool": "get_gateway_state",
+          "level": "read"
+        },
+        "description": "Last contact, firmware, clock, security module, firmware update and visible meters from the latest completed `state` order, with the time they were read, and the gateway's alarms. It does not contact the gateway.",
+        "parameters": [
+          {
+            "name": "recipient",
+            "in": "path",
+            "required": true,
+            "description": "The gateway recipient: 18 hexadecimal digits.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{18}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayState"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/Busy"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/gateways/{recipient}/log": {
+      "get": {
+        "operationId": "listGatewayLog",
+        "tags": [
+          "gateways"
+        ],
+        "summary": "List a gateway's stored log entries, newest first",
+        "x-mcp": {
+          "tool": "list_gateway_log",
+          "level": "read"
+        },
+        "description": "Entries that `system_log` and `calibration_log` orders fetched, 100 per page. `search` matches the start of an event code or any part of an argument. Pass `next` as `before` for older entries. The consumer log is never read.",
+        "parameters": [
+          {
+            "name": "recipient",
+            "in": "path",
+            "required": true,
+            "description": "The gateway recipient: 18 hexadecimal digits.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{18}$"
+            }
+          },
+          {
+            "name": "log",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "system",
+                "calibration"
+              ],
+              "default": "system"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Cursor from `next`.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of log entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/Busy"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/alarms/{id}/acknowledge": {
+      "post": {
+        "operationId": "acknowledgeAlarm",
+        "tags": [
+          "gateways"
+        ],
+        "summary": "Close an alarm with a note",
+        "description": "Records the employee, the time and the note. Acknowledging it again changes nothing. A dispatcher does this; a platform account cannot.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Acknowledgement"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The alarm is closed"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/Busy"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
+      }
+    },
+    "/events": {
+      "get": {
+        "operationId": "listEvents",
+        "tags": [
+          "events"
+        ],
+        "summary": "Follow the desk's events without a webhook",
+        "description": "Events after `cursor` in commit order. The caller gets the events of the gateways its grant covers; erasure events name no gateway and need a grant for the whole fleet. Keep `next_cursor` once the page is processed. `410` means the desk no longer holds the cursor's event, because it expired after a week or its household was erased: read the gateways again and start without a cursor.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `id` of the last event processed.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of events; empty when there is none yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "410": {
+            "description": "The desk no longer holds this event",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/Busy"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        }
       }
     },
     "/session": {
@@ -809,7 +1131,7 @@
         }
       },
       "Forbidden": {
-        "description": "A viewer tried to write, a platform account tried to dispatch or supersede, or a workforce write lacks its CSRF token",
+        "description": "A viewer tried to write, a platform account tried anything but placing an order, or a workforce write lacks its CSRF token",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -913,8 +1235,7 @@
           "client_reference",
           "recipient",
           "revision",
-          "kind",
-          "window_start"
+          "kind"
         ],
         "properties": {
           "client_reference": {
@@ -939,7 +1260,7 @@
             "format": "int64",
             "multipleOf": 900,
             "maximum": 253402298100,
-            "description": "Start of the first quarter-hour, in Unix seconds."
+            "description": "Start of the first quarter-hour, in Unix seconds. Required for `historic` and `on_demand`, refused for the other kinds."
           }
         }
       },
@@ -983,9 +1304,12 @@
         "type": "string",
         "enum": [
           "historic",
-          "on_demand"
+          "on_demand",
+          "state",
+          "system_log",
+          "calibration_log"
         ],
-        "description": "`historic`: the gateway exports the three quarter-hours from its profile history (FA.DoReqExportHistoricMeterReadings). `on_demand`: it delivers the current reading now (FA.DoOnDemandDelivery)."
+        "description": "Deliveries to the EMT: `historic` exports three quarter-hours from the profile history (FA.DoReqExportHistoricMeterReadings), `on_demand` sends the current reading (FA.DoOnDemandDelivery). Reads by the administrator: `state` (device, clock, security module, firmware update, visible meters), `system_log` and `calibration_log` (entries newer than the desk holds). No kind reads the consumer log or a meter value."
       },
       "Order": {
         "type": "object",
@@ -1012,10 +1336,11 @@
             "enum": [
               "pending",
               "accepted",
+              "completed",
               "failed",
               "superseded"
             ],
-            "description": "`accepted`: the gateway took the order and delivers to its EMT. `failed`: it refused; `failure` and `refusal` say why."
+            "description": "`accepted`: the gateway took a delivery and sends to its EMT. `completed`: the desk holds what it read. `failed`: the gateway refused; `failure` and `refusal` say why."
           },
           "recipient": {
             "type": "string",
@@ -1028,9 +1353,12 @@
             "description": "SHA-256 of the gateway certificate the order is bound to."
           },
           "window_start": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "Start of the first quarter-hour, in Unix seconds. For an on-demand order its UTC day is the meter reading date."
+            "description": "Start of the first quarter-hour, in Unix seconds. For an on-demand order its UTC day is the meter reading date. Null for an order that reads the gateway."
           },
           "revision": {
             "type": "integer",
@@ -1228,6 +1556,7 @@
             "enum": [
               "pending",
               "accepted",
+              "completed",
               "failed",
               "superseded"
             ]
@@ -1241,8 +1570,12 @@
             "description": "The gateway recipient."
           },
           "window_start": {
-            "type": "integer",
-            "format": "int64"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Null for an order that reads the gateway."
           },
           "revision": {
             "type": "integer",
@@ -1378,7 +1711,7 @@
               "string",
               "null"
             ],
-            "description": "Why a receipt stopped: `target_changed`, `authority_changed`, `expired`, …"
+            "description": "Why a receipt stopped: `target_changed`, `authority_changed`, `expired`, `invalid_answer` (a read the desk could not accept; it stored nothing), …"
           },
           "monitor": {
             "type": "string",
@@ -1397,7 +1730,11 @@
           "recipient",
           "name",
           "revision",
-          "active"
+          "active",
+          "last_contact",
+          "clock_synchronized",
+          "firmware",
+          "open_alarms"
         ],
         "properties": {
           "recipient": {
@@ -1414,6 +1751,31 @@
           },
           "active": {
             "type": "boolean"
+          },
+          "last_contact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it last answered an order, whatever the answer."
+          },
+          "clock_synchronized": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "What it last said about its clock; null before its first state read."
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "open_alarms": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -1599,6 +1961,371 @@
               "null"
             ],
             "description": "Send as `X-CSRF-Token` on writes in a workforce session."
+          }
+        }
+      },
+      "Alarm": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "A cause raises no second alarm until the first is acknowledged.",
+        "required": [
+          "id",
+          "source",
+          "code",
+          "sequence",
+          "occurred_at",
+          "raised_at",
+          "acknowledged_by",
+          "acknowledged_at",
+          "note"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "clock",
+              "system_log",
+              "calibration_log"
+            ],
+            "description": "`clock`: the gateway reported its time as invalid. The logs: an entry whose code the operator watches (`GWAD_ALARM_EVENTS`)."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The log entry's code as VENDOR.EVENT.SUB."
+          },
+          "sequence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The log entry's number."
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "raised_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "acknowledged_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "acknowledged_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the employee did. Erasing the household clears it."
+          }
+        }
+      },
+      "GatewayState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "recipient",
+          "identification",
+          "last_contact",
+          "read_at",
+          "order",
+          "state",
+          "alarms"
+        ],
+        "properties": {
+          "recipient": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{18}$"
+          },
+          "identification": {
+            "type": "string",
+            "description": "DIN 43863-5, such as ETST0000000001."
+          },
+          "last_contact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it last answered an order, whatever the answer."
+          },
+          "read_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When `state` was read; null before the first state order completes."
+          },
+          "order": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The state order that read it."
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportedState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "alarms": {
+            "type": "array",
+            "maxItems": 50,
+            "description": "Open alarms first, then the latest acknowledged.",
+            "items": {
+              "$ref": "#/components/schemas/Alarm"
+            }
+          }
+        }
+      },
+      "ReportedState": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "What the gateway reported in one read, all or nothing.",
+        "required": [
+          "manufacturer",
+          "firmware",
+          "clock",
+          "security_module",
+          "firmware_update"
+        ],
+        "properties": {
+          "manufacturer": {
+            "type": "string"
+          },
+          "firmware": {
+            "type": "string"
+          },
+          "clock": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "synchronized",
+              "current_time"
+            ],
+            "properties": {
+              "synchronized": {
+                "type": "boolean"
+              },
+              "current_time": {
+                "type": "string",
+                "format": "date-time",
+                "description": "The gateway's time when it answered."
+              },
+              "last_sync": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "security_module": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Key references, never key material.",
+            "required": [
+              "root_certificates",
+              "administrator_keys"
+            ],
+            "properties": {
+              "root_certificates": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "administrator_keys": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "external_authentication": {
+                "type": "boolean"
+              }
+            }
+          },
+          "firmware_update": {
+            "type": "string",
+            "description": "The update process as the gateway names it, such as `idle`."
+          },
+          "meters": {
+            "type": "array",
+            "description": "Visible wM-Bus meters by FLAG and serial. Absent once the household was erased.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "identification",
+                "last_seen"
+              ],
+              "properties": {
+                "identification": {
+                  "type": "string"
+                },
+                "last_seen": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      },
+      "LogPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entries",
+          "next"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sequence",
+                "at",
+                "code",
+                "repetitions",
+                "arguments"
+              ],
+              "properties": {
+                "sequence": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "The gateway's own number. A gap means its log overflowed before the desk read it."
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "code": {
+                  "type": "string",
+                  "description": "VENDOR.EVENT.SUB"
+                },
+                "repetitions": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "arguments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "next": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "Acknowledgement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "note"
+        ],
+        "properties": {
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "What was done about it."
+          }
+        }
+      },
+      "EventPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 500,
+            "description": "CloudEvents 1.0 in structured mode, as the webhooks deliver them.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": [
+                "specversion",
+                "id",
+                "source",
+                "type",
+                "time",
+                "dataschema",
+                "data"
+              ],
+              "properties": {
+                "specversion": {
+                  "const": "1.0"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "time": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "dataschema": {
+                  "type": "string"
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` next time. Null only when there has been no event yet."
           }
         }
       }

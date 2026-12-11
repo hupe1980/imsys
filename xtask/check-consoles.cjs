@@ -575,7 +575,7 @@ async function verify(browser) {
   apply([{ op: "retire", recipient }], "desk-retire", "Returned from workshop");
   await gwa.locator("nav").getByText("Gateway directory").click();
   await gwa.getByLabel("Inventory status").selectOption("retired");
-  await gwa.getByRole("button", { name: "Search gateways" }).click();
+  await gwa.getByRole("button", { name: "Search", exact: true }).click();
   await gwa.getByRole("link", { name: "East workshop" }).click();
   await gwa.getByText("Returned from workshop", { exact: false }).waitFor();
   assert.equal(

@@ -1,6 +1,6 @@
 +++
 title = "REST API"
-description = "Place delivery orders with your own reference, retry safely, connect a platform with your identity provider's tokens, and watch the desk from an orchestrator."
+description = "Order deliveries and gateway reads with your own reference, retry safely, find unhealthy gateways, follow events and connect platforms or agents."
 weight = 13
 +++
 
@@ -22,13 +22,17 @@ The browser desk is generated against the same document, so it cannot drift from
 | Supersede an order | `POST /api/v1/orders/{id}/supersede` | none |
 | List gateways | `GET /api/v1/gateways` | `list_gateways` (read) |
 | Show a gateway | `GET /api/v1/gateways/{recipient}` | `get_gateway` (read) |
+| Show what a gateway last reported | `GET /api/v1/gateways/{recipient}/state` | `get_gateway_state` (read) |
+| List a gateway's log entries | `GET /api/v1/gateways/{recipient}/log` | `list_gateway_log` (read) |
+| Acknowledge an alarm | `POST /api/v1/alarms/{id}/acknowledge` | none |
+| [Follow events](../events/#pull-events) | `GET /api/v1/events` | none |
 | Show the signed-in employee | `GET /api/v1/session` | none |
 
-Each read operation declares its tool name and the level `read` in `x-mcp`. An agent platform that derives tools from the document exposes those five operations and nothing else. Placing, dispatching and superseding wake a gateway in someone's home, so they stay with people.
+Each read operation declares its tool name and the level `read` in `x-mcp`. An agent platform that derives tools from the document exposes those seven operations and nothing else. Placing, dispatching, superseding and acknowledging stay with people.
 
 ## Agents over MCP
 
-`gwad ui ADDR --mcp` serves those five tools at `/mcp` over the [Model Context Protocol](https://modelcontextprotocol.io/) Streamable HTTP transport. It answers JSON, keeps no session, and lists no other tool. Each tool takes the operation's parameters and returns its JSON response, typed by the same schema. A call runs through the REST API with the caller's credential, so an agent sees exactly the gateways its grant names.
+`gwad ui ADDR --mcp` serves those seven tools at `/mcp` over the [Model Context Protocol](https://modelcontextprotocol.io/) Streamable HTTP transport. It answers JSON, keeps no session, and lists no other tool. Each tool takes the operation's parameters and returns its JSON response, typed by the same schema. A call runs through the REST API with the caller's credential, so an agent sees exactly the gateways its grant names.
 
 Give an agent an identity of its own with the viewer role: a [platform account](#platform-accounts) with role `viewer`, or on a local desk a viewer credential. A dispatcher's credential, a submitter account, or a workforce session that can dispatch gets `403`, because an agent that holds one could act on it outside MCP. Each call counts in the request metrics as the REST request it makes.
 
@@ -52,12 +56,14 @@ The desk runs no model, and nothing on a metering or control path reaches MCP.
 
 ## Place an order
 
-An order asks the gateway for one of two things:
+An order asks the gateway to deliver to its EMT, or to report on itself:
 
 | `kind` | The gateway | `window_start` |
 | --- | --- | --- |
 | `historic` | exports three consecutive quarter-hours from its profile history | the first quarter-hour, a multiple of 900 |
 | `on_demand` | reads its meter now and delivers the current reading | the current quarter-hour; it names the UTC day |
+| `state` | reports firmware, clock, security module, firmware update and visible meters | omit it |
+| `system_log`, `calibration_log` | reports the log entries the desk does not hold yet | omit it |
 
 Send your reference as `client_reference` in the body and again in `Idempotency-Key`. The header is a quoted string, as in the IETF draft; the bare value works too.
 
@@ -89,10 +95,24 @@ The response is only an acknowledgement. Dispatch the order with `POST /api/v1/o
 | --- | --- |
 | `pending` | Not yet answered: dispatch it, or it waits for its gateway |
 | `accepted` | The gateway took the order and delivers the signed, encrypted values to its EMT |
+| `completed` | The gateway answered a state or log order, and the desk stored all of it |
 | `failed` | The gateway refused. `failure` is `meter_unavailable` or `refused`; `refusal` is its WAN-API code, such as `TST.1.0` |
 | `superseded` | A reviewed successor on a newer gateway revision replaced it |
 
 Only the gateway's framed answer counts. A connection that ends before it leaves the order `pending`, so a dispatcher can try again without sending it twice. Whether the values reached the EMT is the EMT's to confirm; it keeps a repeated delivery of the same values once.
+
+## Find gateways that need attention
+
+`GET /api/v1/gateways` takes health filters, which combine:
+
+| Parameter | Lists the gateways |
+| --- | --- |
+| `alarm=open` | with an alarm nobody has acknowledged |
+| `clock=unsynchronized` | whose last state read reported an invalid clock |
+| `contact_before=2026-12-10T08:00:00Z` | that last answered an order before then, or never |
+| `firmware=<version>` | that last reported exactly this version |
+
+Each entry carries its last contact, clock, firmware and number of open alarms. `GET …/{recipient}/state` returns everything the gateway last reported, when it was read and its alarms; it never contacts the gateway. `GET …/{recipient}/log` lists stored entries newest first, filtered by `log` (`system` or `calibration`) and `search`.
 
 ## Problem details
 
@@ -117,10 +137,10 @@ Another platform, such as an MSB's market platform placing orders or an agent pl
 
 | Role | May |
 | --- | --- |
-| `viewer` | Call the read operations and the MCP tools |
+| `viewer` | Call the read operations and the MCP tools, and follow events |
 | `submitter` | Also place orders (`POST /api/v1/orders`) |
 
-No account dispatches or supersedes: dispatch wakes a gateway in someone's home, so a person decides. An account's orders name it as `created_by_id`, and the dispatcher who decides appears on the receipt and as the actor of the delivery event.
+No account dispatches, supersedes or acknowledges: dispatch wakes a gateway in someone's home, so a person decides. An account's orders name it as `created_by_id`, and the dispatcher who decides appears on the receipt and as the actor of the delivery event.
 
 1. Name the issuers in a file and point `GWAD_ACCOUNTS_CONFIG` at it. The desk reads each issuer's RFC 8414 or OpenID Connect metadata and its keys at start. `ca_file` is optional, and is the only trust anchor for that issuer when set.
 
@@ -165,6 +185,10 @@ gwad ui 127.0.0.1:8080 --ops-listen 0.0.0.0:9464
 | `imsys_dispatch_enabled` | 1 when the desk owns its callback listeners |
 | `imsys_database_up` | 1 when the last scrape reached PostgreSQL |
 | `imsys_dispatch_receipts_open` | Receipts queued, running or waiting to retry (the desk admits 1,000) |
+| `imsys_gateways{state}` | Gateways in the inventory, `active` or `retired` |
+| `imsys_gateways_clock_unsynchronized` | Active gateways whose last state read reported an invalid clock |
+| `imsys_gateways_silent` | Active gateways that have not answered an order for 24 hours, or never |
+| `imsys_alarms_open` | Alarms nobody has acknowledged |
 | `imsys_events_undelivered{subscriber}` | Events a configured subscriber has not acknowledged |
 | `imsys_authentications_total{kind,outcome}` | Authentications by `credential`, `session` or `account`, and `accepted`, `refused` or `unavailable` |
 

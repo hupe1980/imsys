@@ -20,7 +20,7 @@
   "datacontenttype": "application/json",
   "dataregulation": "GDPR",
   "dataschema": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.failed.json",
-  "id": "order-43-failed",
+  "id": "0193a1b2-0002-7e4f-8a9b-0c1d2e3f4a5b",
   "partitionkey": "DE0001234567890123456789012345678",
   "source": "https://gwa.example/tenants/lab/imsys",
   "specversion": "1.0",

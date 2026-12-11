@@ -1,6 +1,6 @@
 +++
 title = "Run the administrator, gateway, meter and EMT"
-description = "Order a gateway to deliver to its EMT, recover the order after restarting the worker, and backfill an interrupted DLMS meter profile."
+description = "Run a simulated smart meter gateway estate: order a delivery to the EMT, read gateway state and logs, acknowledge an alarm and recover an order."
 weight = 9
 +++
 
@@ -14,13 +14,13 @@ From the repository root, after `just doctor`:
 just demo
 ```
 
-It builds everything, starts a disposable PostgreSQL, two commissioned gateways with their meters and the desk, and an EMT for each gateway, and prints their private links. The fixture contains sixteen simulated quarter-hours, one accepted order and one pending order.
+It builds everything, starts a disposable PostgreSQL, two commissioned gateways with their meters and the desk, and an EMT for each gateway, and prints their private links. The fixture contains sixteen simulated quarter-hours, one accepted order, one pending order, and the state and system log of both gateways. The workshop gateway has lost its time, so the desk opens with an alarm.
 
 | Workspace | Try it |
 | --- | --- |
 | mME | Open **Meter register**, enter Wh per interval and advance the clock. **Consumer display** shows completed periods. To restart the four histories, review the meter time and confirm **Clear display history**. |
-| SMGW | **Gateway status** shows the commissioned connections. Pause or resume wake-ups. Open **Event journal** to follow the callback, the meter read and the delivery. |
-| GWA | Open **Orders → Pending**, select the order and choose **Dispatch order**. Return to the orders after the receipt appears. Reopen the order to see the gateway's answer and its attempts. Use **New order** for a historic export or an on-demand delivery, and **Gateway directory** to find a gateway by recipient or name. |
+| SMGW | **Gateway status** shows the commissioned connections. Pause or resume wake-ups, or lose and restore its clock synchronization. Open **Event journal** to follow the callback, the meter read and the delivery. |
+| GWA | Open **Orders → Pending**, select the order and choose **Dispatch order**. Return to the orders after the receipt appears. Reopen the order to see the gateway's answer and its attempts. Use **New order** for a historic export or an on-demand delivery, and **Gateway directory** to find a gateway by recipient, name, firmware or what needs attention. |
 | EMT | **Deliveries** shows each window the gateway delivered with its exact values in Wh. A repeat of the same values is counted, not kept twice. **Refused** lists deliveries whose peer, signature or encryption did not match commissioning. |
 
 <figure class="shot"><a href="../../img/desk-order-light.webp" title="Open full size"><picture><source media="(prefers-color-scheme: dark)" srcset="../../img/desk-order-dark.webp"><img src="../../img/desk-order-light.webp" alt="The GWA desk showing an accepted order with its delivery note and dispatch receipt" loading="lazy" width="1280"></picture></a><figcaption>Order details: what was ordered, the gateway's answer and the dispatch receipt. The desk follows your light or dark scheme and adapts to a phone.</figcaption></figure>
@@ -36,6 +36,18 @@ In **Gateway directory**, open **Demo gateway** and **Workshop gateway** to plac
 If a callback is interrupted, the detail view shows the receipt and its next eligible time. Use the receipt-state filter to find a stopped order. Review the reason before dispatching again. A changed revision requires a successor. Closing the browser leaves an accepted dispatch running.
 
 For an organization deployment, follow the [workforce sign-in guide](../workforce/). For a local GWA console, run `gwad grant alex dispatcher RECIPIENT` or `gwad grant sam viewer --all` against the initialized database. Give the printed credential to its employee privately. Use it on the sign-in screen at the URL printed by `gwad ui ADDR --desk web/desk/dist`, after building the desk with `just desk`. Credentials expire after eight hours. Rerun the grant to rotate access or use `gwad revoke alex` to end it.
+
+## Read a gateway's state and logs
+
+Open a gateway in **Gateway directory** and choose **Refresh state**. The desk places the order and dispatches it in one step; the gateway answers on its callback with its firmware, clock, security module, firmware update and visible meters. **Fetch system log** and **Fetch calibration log** store the entries the desk does not hold yet, and a break in the entry numbers is shown as lost entries. A state read is all or nothing: if one object is refused or invalid, the page keeps the last complete state.
+
+<figure class="shot"><a href="../../img/desk-gateway-light.webp" title="Open full size"><picture><source media="(prefers-color-scheme: dark)" srcset="../../img/desk-gateway-dark.webp"><img src="../../img/desk-gateway-light.webp" alt="The workshop gateway's page: clock not synchronized, firmware, visible meters, one open alarm and the system log" loading="lazy" width="1280" height="1480"></picture></a></figure>
+
+An alarm opens when a gateway reports an invalid clock, or when a log entry carries an event code you [watch](../operations/#watch-the-fleet). Each cause has at most one open alarm per gateway. A dispatcher closes it with a note; if the cause is still there at the next read, it opens again.
+
+In the directory, **Needs attention** lists the gateways with an open alarm, with an invalid clock, or silent for 24 hours. **Firmware** finds every gateway on one version.
+
+The administrator may read the system and calibration logs. The consumer log belongs to the consumer, and nothing in imsys requests it.
 
 ## Run the complete exchange
 
@@ -115,7 +127,7 @@ target/debug/gwad inventory receipt lab-install
 
 ## Place, run and inspect an order
 
-Submit binds the order to the current active revision, certificate and three-slot quarter-hour window. Add `--on-demand` for the current reading instead of a historic window. Run uses the committed route and checks its provisioned identity before sending. Use the ID printed by `submit` below.
+Submit binds the order to the current active revision, certificate and three-slot quarter-hour window. Add `--on-demand` for the current reading instead of a historic window, or `--state`, `--system-log` or `--calibration-log` to read the gateway itself. Run uses the committed route and checks its provisioned identity before sending. Use the ID printed by `submit` below.
 
 ```sh
 target/debug/gwad submit morning-order 0e5453540000000001 --window-start 0
@@ -136,6 +148,7 @@ The EMT terminal prints the delivery with its exact values, one `RECORD` per slo
 | --- | --- |
 | `pending` | For a one-shot CLI order, run the ID and inspect it after an interruption. For an accepted desk dispatch, follow its receipt. One worker owns the recipient during dispatch. Other recipients can run concurrently with their commissioned callback listeners. |
 | `accepted` | The gateway took the order and delivered to its EMT. Both `get` and a repeated `run` return this answer without contacting the gateway. |
+| `completed` | The desk stored the state or log entries. Open the gateway's page to read them. |
 | `superseded` | Follow the successor ID to run or inspect the order with its replacement certificate. |
 | `failed` with `REFUSED reason=meter-unavailable` | The authenticated gateway reported a meter outage (`TST.1.0`). Once the meter is healthy, submit a new key for a fresh order. |
 | `failed` with `REFUSED reason=refused` | The gateway refused the order itself; `refusal` names its WAN-API code. |
@@ -157,7 +170,7 @@ The successor keeps the recipient and window. Repeating the same command returns
 
 ## Understand the simulator boundary
 
-The roles and connection direction follow the BSI management workflow. After a signed wake-up the gateway calls back, and the administrator sends a WAN-API 2.0.0 order over mutually authenticated TLS: `POST …/requestHistoricMeterReadings` for a historic export or `PUT …/objects/01005e31803b` for an on-demand delivery. The gateway reads the meter over the separate LMN connection (DLMS/COSEM or SML), answers the order, and posts the values as an INFO-REPORT to its EMT: CMS SignedData by the gateway inside EnvelopedData for the EMT, over its own pinned TLS. The export inside is a lab representation of the TR-03109-1 Annex 2 content: gateway, meter, OBIS channel, unit and the captured rows. [BSI operating processes §3.1](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_Betriebsprozesse_v2_0.pdf?__blob=publicationFile&v=2) · [BSI Webservices annex §2.2](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_2_Webservices_v2_0.pdf?__blob=publicationFile&v=3)
+The roles and connection direction follow the BSI management workflow. After a signed wake-up the gateway calls back, and the administrator sends a WAN-API 2.0.0 order over mutually authenticated TLS: `POST …/requestHistoricMeterReadings` for a historic export or `PUT …/objects/01005e31803b` for an on-demand delivery. A state or log order sends `GET` requests for the gateway's own objects instead. For a delivery, the gateway reads the meter over the separate LMN connection (DLMS/COSEM or SML), answers the order, and posts the values as an INFO-REPORT to its EMT: CMS SignedData by the gateway inside EnvelopedData for the EMT, over its own pinned TLS. The export inside is a lab representation of the TR-03109-1 Annex 2 content: gateway, meter, OBIS channel, unit and the captured rows. [BSI operating processes §3.1](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_Betriebsprozesse_v2_0.pdf?__blob=publicationFile&v=2) · [BSI Webservices annex §2.2](https://www.bsi.bund.de/SharedDocs/Downloads/DE/BSI/Publikationen/TechnischeRichtlinien/TR03109/TR-03109-1_Anlage_2_Webservices_v2_0.pdf?__blob=publicationFile&v=3)
 
 Give each daemon its own management credential bundle. Only the GWA bundle contains the wake-up private key. Each TLS endpoint trusts its management root and pins the commissioned peer leaf. The gateway retains accepted wake-up timestamps on disk. Run another gateway with its own commissioned identities, listener and replay store when simulating a separate installation. [Wake-up policy](../wakeup/) · [Security providers](../security/)
 

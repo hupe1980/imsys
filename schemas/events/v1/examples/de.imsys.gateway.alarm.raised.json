@@ -1,0 +1,24 @@
+{
+  "authid": "e-1042",
+  "authtype": "user",
+  "data": {
+    "alarm": 7,
+    "code": "FNN.16004.1",
+    "gateway": "0e5453540000000001",
+    "identification": "ETST0000000001",
+    "occurred_at": "2026-11-30T06:00:00Z",
+    "sequence": 1873,
+    "source": "system_log"
+  },
+  "datacategory": "standard",
+  "dataclassification": "confidential",
+  "datacontenttype": "application/json",
+  "dataregulation": "GDPR",
+  "dataschema": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.alarm.raised.json",
+  "id": "0193a1b2-0007-7e4f-8a9b-0c1d2e3f4a5b",
+  "partitionkey": "gateway:0e5453540000000001",
+  "source": "https://gwa.example/tenants/lab/imsys",
+  "specversion": "1.0",
+  "time": "2026-11-30T06:51:10Z",
+  "type": "de.imsys.gateway.alarm.raised"
+}

@@ -30,7 +30,7 @@
 //!     refusal: "TST.1.0".into(),
 //! };
 //! let event = envelope::build(DELIVERY_FAILED, &Envelope {
-//!     id: "order-43-failed",
+//!     id: "0193a1b2-0002-7e4f-8a9b-0c1d2e3f4a5b",
 //!     source: "https://gwa.example/tenants/lab/imsys",
 //!     time: "2026-11-30T09:46:00Z",
 //!     partitionkey: "DE0001234567890123456789012345678",

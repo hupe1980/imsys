@@ -21,6 +21,8 @@ def api(origin, credential, path, body=None, status=200, headers=None):
             return None
     with response:
         assert response.status == status, (path, response.status, status)
+        if status == 204:
+            return None
         data = load(response)
         if status == 202:
             assert response.headers["Location"] == data["monitor"]
@@ -32,8 +34,9 @@ def api(origin, credential, path, body=None, status=200, headers=None):
 def submit(origin, credential, recipient, reference, revision, window_start=0, status=201,
            kind="historic"):
     """Submit an order over REST with its client reference in the body and in Idempotency-Key."""
-    body = {"client_reference": reference, "recipient": recipient, "revision": revision,
-            "kind": kind, "window_start": window_start}
+    body = {"client_reference": reference, "recipient": recipient, "revision": revision, "kind": kind}
+    if kind in ("historic", "on_demand"):
+        body["window_start"] = window_start
     return api(origin, credential, "v1/orders", body, status,
                {"Idempotency-Key": dumps(reference)})
 
