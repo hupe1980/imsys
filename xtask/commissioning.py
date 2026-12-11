@@ -31,8 +31,8 @@ def write_policy(work: Path, listeners, bindings, events=None):
     return file
 
 
-def upsert(recipient, name, handle, callback, wakeup):
-    return {"op": "upsert", "recipient": recipient, "name": name, "bundle": handle,
+def upsert(recipient, name, handle, callback, wakeup, edition="2.0"):
+    return {"op": "upsert", "recipient": recipient, "name": name, "tr_edition": edition, "bundle": handle,
             "callback": callback, "wakeup": wakeup}
 
 

@@ -1,4 +1,8 @@
 //! Restore only recognized desk routes and bounded fields after a browser round trip.
+use crate::store::{
+    Kind,
+    queue::{DISPATCH_STATES, STATES},
+};
 use std::collections::BTreeSet;
 use url::form_urlencoded::{self, Serializer};
 
@@ -49,19 +53,20 @@ fn parse_route(value: &str, depth: usize) -> Option<String> {
                 .is_some_and(|(id, revision)| recipient(id) && positive(revision)),
             "after" => positive(&value),
             "status" if directory => matches!(value.as_ref(), "active" | "retired"),
-            "search" if directory => value.len() <= 256 && !value.chars().any(char::is_control),
+            // Control characters were refused in the raw link; decoding may reveal others.
+            "search" | "firmware" if directory => {
+                value.len() <= 256 && !value.chars().any(char::is_control)
+            }
+            "health" if directory => {
+                matches!(value.as_ref(), "alarm" | "clock" | "silent" | "certificate")
+            }
+            "kind" if !directory => Kind::parse(&value).is_some(),
             "recipient" if !directory => recipient(&value),
             "pin" if !directory => {
                 value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
             }
-            "state" if !directory => matches!(
-                value.as_ref(),
-                "pending" | "accepted" | "failed" | "superseded"
-            ),
-            "dispatch_state" if !directory => matches!(
-                value.as_ref(),
-                "queued" | "running" | "retry_wait" | "completed" | "stopped" | "closed"
-            ),
+            "state" if !directory => STATES.contains(&value.as_ref()),
+            "dispatch_state" if !directory => DISPATCH_STATES.contains(&value.as_ref()),
             _ => false,
         };
         if !valid {
@@ -90,13 +95,11 @@ mod tests {
     use super::*;
     #[test]
     fn restores_recognized_bookmarks() {
-        for path in [
-            "#orders?dispatch_state=stopped&before=22",
-            "#order/1/dispatches/2",
-            "#routes?search=Nord+West",
-            "#gateway/0e5453540000000001",
-        ] {
-            assert_eq!(parse(path).as_deref(), Some(path));
+        // Every filter the desk offers; its own tests check that the list is complete.
+        let links: Vec<String> =
+            serde_json::from_str(include_str!("../../../../web/desk/links.json")).unwrap();
+        for path in &links {
+            assert_eq!(parse(path).as_ref(), Some(path));
         }
         for path in [
             "https://example.org",
@@ -109,6 +112,11 @@ mod tests {
             "#job/1",
             "#routes?return=https://example.org",
             "#orders?from=//external",
+            "#orders?kind=readout",
+            "#orders?health=alarm",
+            "#routes?health=other",
+            "#routes?kind=state",
+            "#routes?firmware=1.4%0D%0ALocation:+x",
         ] {
             assert!(parse(path).is_none());
         }

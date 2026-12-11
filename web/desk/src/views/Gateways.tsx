@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { api, data, type Schemas } from "../api/client";
-import { instant } from "../format";
+import { EXPIRY_DAYS, expiresSoon, instant } from "../format";
 import { go, link } from "../route";
 import { useUser } from "../session";
 import {
@@ -13,6 +13,7 @@ import {
   Facts,
   Field,
   Hex,
+  Note,
   Panel,
   Pill,
   Table,
@@ -22,6 +23,19 @@ import { GatewayState } from "./GatewayState";
 import { Loading, Unavailable } from "./Unavailable";
 
 const state = (active: boolean) => <Pill state={active ? "active" : "retired"} />;
+
+/** Says so when the gateway's certificate ends soon, or has ended. */
+function Expiry({ end }: { end: string }) {
+  const days = expiresSoon(end);
+  if (days === null) return null;
+  if (days < 0) return <Pill state="expired" />;
+  const left = days === 0 ? "today" : days === 1 ? "in 1 day" : `in ${days} days`;
+  return <Pill state="expiring" label={`Certificate expires ${left}`} />;
+}
+
+/** Orders travel over the WAN-API, which starts with TR-03109-1 v2.0. */
+export const takesOrders = (gateway: Pick<Schemas["Gateway"], "active" | "tr_edition">) =>
+  gateway.active && gateway.tr_edition === "2.0";
 
 function Health({ gateway }: { gateway: Schemas["GatewaySummary"] }) {
   const clock = gateway.clock_synchronized;
@@ -37,17 +51,22 @@ function Health({ gateway }: { gateway: Schemas["GatewaySummary"] }) {
       ) : (
         <Pill state="unsynchronized" />
       )}
+      {gateway.active ? <Expiry end={gateway.certificate_expires} /> : null}
     </span>
   );
 }
 
+const fromNow = (days: number) =>
+  `${new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 19)}Z`;
+
 /** What needs attention, by name and as the API's filters. */
-const healthFilters: Record<string, [string, () => Record<string, string>]> = {
+export const healthFilters: Record<string, [string, () => Record<string, string>]> = {
   alarm: ["Open alarm", () => ({ alarm: "open" })],
   clock: ["Clock not synchronized", () => ({ clock: "unsynchronized" })],
-  silent: [
-    "No contact for 24 hours",
-    () => ({ contact_before: `${new Date(Date.now() - 86_400_000).toISOString().slice(0, 19)}Z` }),
+  silent: ["No contact for 24 hours", () => ({ status: "active", contact_before: fromNow(-1) })],
+  certificate: [
+    "Certificate expiring",
+    () => ({ status: "active", certificate_before: fromNow(EXPIRY_DAYS) }),
   ],
 };
 
@@ -59,7 +78,7 @@ export function Gateways({ query }: { query: URLSearchParams }) {
       const { health: _, ...filters } = Object.fromEntries(query);
       return data(
         api.GET("/gateways", {
-          params: { query: { ...filters, ...healthFilters[health]?.[1]() } },
+          params: { query: { ...healthFilters[health]?.[1](), ...filters } },
         }),
       );
     },
@@ -149,12 +168,15 @@ export function Gateways({ query }: { query: URLSearchParams }) {
                     <a className="font-medium" href={link(`gateway/${gateway.recipient}`, query)}>
                       {gateway.name}
                     </a>
-                    <span className="text-xs text-muted">
+                    <span className="text-xs text-muted sm:whitespace-nowrap">
                       <code>{gateway.recipient}</code> · Rev {gateway.revision}
+                      {gateway.tr_edition === "2.0" ? null : ` · TR v${gateway.tr_edition}`}
                     </span>
                   </span>,
                   <Health key="h" gateway={gateway} />,
-                  gateway.firmware ?? "—",
+                  <span key="firmware" className="inline-block sm:min-w-24">
+                    {gateway.firmware ?? "—"}
+                  </span>,
                   gateway.last_contact ? instant(gateway.last_contact) : "Never",
                   state(gateway.active),
                 ],
@@ -210,6 +232,17 @@ export function Gateway({ recipient, query }: { recipient: string; query: URLSea
         <Facts
           items={[
             ["Current revision", g.revision],
+            [
+              "TR-03109-1 edition",
+              g.tr_edition === "2.0" ? "v2.0" : `v${g.tr_edition}, without WAN-API`,
+            ],
+            [
+              "TLS certificate",
+              <span key="t" className="flex flex-wrap items-center gap-2">
+                Valid until {instant(g.certificate_expires)}
+                {g.active ? <Expiry end={g.certificate_expires} /> : null}
+              </span>,
+            ],
             ["Peer SHA-256", <Hex key="p">{g.pin}</Hex>],
             [
               "Metering point",
@@ -235,18 +268,24 @@ export function Gateway({ recipient, query }: { recipient: string; query: URLSea
               : []),
           ]}
         />
+        {g.active && g.tr_edition !== "2.0" ? (
+          <Note>
+            This gateway takes no orders: the WAN-API starts with TR-03109-1 v2.0. Commission it as
+            2.0 after its update.
+          </Note>
+        ) : null}
         <Actions>
           <ActionLink href={link("orders", { recipient, from })}>
             Orders for this gateway
           </ActionLink>
-          {user.writable && g.active ? (
+          {user.writable && takesOrders(g) ? (
             <ActionLink tone="primary" href={link("new", { recipient, from })}>
               New order
             </ActionLink>
           ) : null}
         </Actions>
       </Panel>
-      <GatewayState recipient={recipient} revision={g.revision} active={g.active} />
+      <GatewayState recipient={recipient} revision={g.revision} orders={takesOrders(g)} />
       <Panel title="Revision history">
         <Table
           headers={["Revision", "Change", "Receipt"]}
@@ -262,8 +301,14 @@ export function Gateway({ recipient, query }: { recipient: string; query: URLSea
                 <strong>{entry.name}</strong>
                 <span>{entry.reason}</span>
                 <details>
-                  <summary className="cursor-pointer text-sm text-accent">Peer SHA-256</summary>
+                  <summary className="cursor-pointer text-sm text-accent">
+                    Certificate and edition
+                  </summary>
                   <Hex>{entry.pin}</Hex>
+                  <p className="text-sm text-muted">
+                    Valid until {instant(entry.certificate_expires)} · TR-03109-1 v
+                    {entry.tr_edition}
+                  </p>
                 </details>
               </span>,
               <span key="x" className="flex flex-col">

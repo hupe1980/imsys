@@ -1,8 +1,8 @@
 {
   "name": "gwa-desk",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
-  "description": "The GWA desk: queue, dispatch and investigate gateway reads. Served by `gwad ui --desk web/desk/dist`.",
+  "description": "The GWA desk: place and dispatch orders, and see which gateways need attention. Served by `gwad ui --desk web/desk/dist`.",
   "type": "module",
   "engines": {
     "node": ">=26"

@@ -82,6 +82,7 @@ pub(crate) struct Ops {
     gateways: Family<StateLabels, Gauge>,
     unsynchronized: Gauge,
     silent: Gauge,
+    expiring: Gauge,
     alarms: Gauge,
     authentications: Family<AuthenticationLabels, Counter>,
     /// One database check at a time: concurrent probes and scrapes reuse the
@@ -160,6 +161,12 @@ impl Ops {
             "Active gateways that have not answered an order for 24 hours, or never",
             silent.clone(),
         );
+        let expiring: Gauge = Gauge::default();
+        registry.register(
+            "gateways_certificate_expiring",
+            "Active gateways whose TLS certificate expires within 90 days, or has expired",
+            expiring.clone(),
+        );
         let alarms: Gauge = Gauge::default();
         registry.register(
             "alarms_open",
@@ -184,6 +191,7 @@ impl Ops {
             gateways,
             unsynchronized,
             silent,
+            expiring,
             alarms,
             authentications,
             checking: tokio::sync::Mutex::new(()),
@@ -228,10 +236,11 @@ impl Ops {
             .bind(&self.subscribers)
             .fetch_all(&self.pool)
             .await?;
-            let fleet: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            let fleet: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
                 "SELECT count(*) FILTER (WHERE r.active), count(*) FILTER (WHERE NOT r.active),
                    count(*) FILTER (WHERE r.active AND s.state->'clock'->>'synchronized'='false'),
                    count(*) FILTER (WHERE r.active AND (g.last_contact IS NULL OR g.last_contact < statement_timestamp()-interval '24 hours')),
+                   count(*) FILTER (WHERE r.active AND r.certificate_expires < statement_timestamp()+interval '90 days'),
                    (SELECT count(*) FROM gwad.alarms WHERE acknowledged_at IS NULL)
                  FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
                  LEFT JOIN gwad.gateway_state s ON s.gateway_id=g.id",
@@ -242,7 +251,11 @@ impl Ops {
         })
         .await;
         match counts {
-            Ok(Ok((open, undelivered, (active, retired, unsynchronized, silent, alarms)))) => {
+            Ok(Ok((
+                open,
+                undelivered,
+                (active, retired, unsynchronized, silent, expiring, alarms),
+            ))) => {
                 self.database_up.set(1);
                 self.receipts_open.set(open);
                 for (state, count) in [("active", active), ("retired", retired)] {
@@ -252,6 +265,7 @@ impl Ops {
                 }
                 self.unsynchronized.set(unsynchronized);
                 self.silent.set(silent);
+                self.expiring.set(expiring);
                 self.alarms.set(alarms);
                 for (subscriber, count) in undelivered {
                     self.undelivered

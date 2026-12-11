@@ -18,6 +18,8 @@ const pills: Record<string, [string, string]> = {
   retired: ["Retired", "bg-quiet-soft text-quiet"],
   synchronized: ["Synchronized", "bg-ok-soft text-ok"],
   unsynchronized: ["Not synchronized", "bg-danger-soft text-danger"],
+  expiring: ["Certificate expiring", "bg-warn-soft text-warn"],
+  expired: ["Certificate expired", "bg-danger-soft text-danger"],
   alarm: ["Alarm", "bg-danger-soft text-danger"],
   acknowledged: ["Acknowledged", "bg-quiet-soft text-quiet"],
 };
@@ -50,14 +52,14 @@ export const dispatchStates: Record<string, string> = {
 
 export const isOpen = (state: string) => ["queued", "running", "retry_wait"].includes(state);
 
-export function Pill({ state }: { state: string }) {
+export function Pill({ state, label }: { state: string; label?: string }) {
   const [text, tone] = pills[state] ?? [state, "bg-neutral-soft text-neutral"];
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap ${tone}`}
     >
       <span aria-hidden="true" className="size-1.5 rounded-full bg-current opacity-70" />
-      {text}
+      {label ?? text}
     </span>
   );
 }

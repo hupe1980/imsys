@@ -2,11 +2,13 @@
 use crate::Result;
 use crate::store::{
     Store,
-    inventory::{Intent, Preview, Receipt, Route},
+    inventory::{Edition, Intent, Preview, Receipt, Route},
 };
+use openssl::asn1::{Asn1Time, Asn1TimeRef};
 use serde::{Deserialize, de::DeserializeOwned};
 use smgw_wan::gwa::CommissionedGateway;
 use smgw_wan::parse_recipient;
+use smgw_wan::transport::read_leaf;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -80,6 +82,11 @@ fn decode_pin(pin: &str) -> Result<[u8; 32]> {
         *byte = u8::from_str_radix(&pin[2 * i..2 * i + 2], 16)?;
     }
     Ok(bytes)
+}
+
+fn instant(at: &Asn1TimeRef) -> Result<String> {
+    let since = Asn1Time::from_unix(0)?.diff(at)?;
+    crate::events::instant(i64::from(since.days) * 86_400 + i64::from(since.secs))
 }
 
 #[derive(Deserialize)]
@@ -173,6 +180,14 @@ impl Provisioning {
             .ok_or_else(|| "no provisioned bundle for this recipient and handle".into())
     }
 
+    fn directory(&self, bundle: &Bundle) -> Result<PathBuf> {
+        let dir = self.root.join(&bundle.path).canonicalize()?;
+        if !dir.starts_with(&self.root) || !dir.is_dir() {
+            return Err("bundle escapes the service provisioning directory".into());
+        }
+        Ok(dir)
+    }
+
     pub fn gateway(
         &self,
         recipient: [u8; 9],
@@ -183,10 +198,7 @@ impl Provisioning {
         if bundle.pin != pin {
             return Err("provisioned peer fingerprint differs from the reviewed target".into());
         }
-        let dir = self.root.join(&bundle.path).canonicalize()?;
-        if !dir.starts_with(&self.root) || !dir.is_dir() {
-            return Err("bundle escapes the service provisioning directory".into());
-        }
+        let dir = self.directory(bundle)?;
         for file in [
             "tls.chain.pem",
             "tls.key.pem",
@@ -208,6 +220,16 @@ impl Provisioning {
         Ok(gateway)
     }
 
+    /// When the pinned certificate expires. The file is read again after
+    /// [`Self::gateway`] admitted the bundle, so the pin is checked again too.
+    fn certificate_expires(&self, bundle: &Bundle) -> Result<String> {
+        let leaf = read_leaf(self.directory(bundle)?.join("peer.chain.pem"))?;
+        if smgw_sec::transport::leaf_fingerprint(&leaf)? != bundle.pin {
+            return Err("bundle certificate changed while it was read; preview again".into());
+        }
+        instant(leaf.not_after())
+    }
+
     fn admit(&self, entry: ManifestEntry) -> Result<Intent> {
         let (recipient, route) = match entry {
             ManifestEntry::Retire { recipient } => {
@@ -217,6 +239,7 @@ impl Provisioning {
             ManifestEntry::Upsert {
                 recipient,
                 name,
+                tr_edition,
                 bundle,
                 callback,
                 wakeup,
@@ -237,7 +260,9 @@ impl Provisioning {
                         bundle,
                         callback,
                         wakeup,
+                        tr_edition,
                         pin: binding.pin_hex.clone(),
+                        certificate_expires: self.certificate_expires(binding)?,
                     }),
                 )
             }
@@ -255,6 +280,7 @@ enum ManifestEntry {
     Upsert {
         recipient: String,
         name: String,
+        tr_edition: Edition,
         bundle: String,
         callback: SocketAddr,
         wakeup: SocketAddr,
@@ -303,6 +329,7 @@ async fn apply(store: &mut Store, review: Preview, key: &str, reason: &str) -> R
             ManifestEntry::Upsert {
                 recipient: change.recipient.clone(),
                 name: after.route.name.clone(),
+                tr_edition: after.route.tr_edition,
                 bundle: after.route.bundle.clone(),
                 callback: after.route.callback,
                 wakeup: after.route.wakeup,
@@ -375,7 +402,11 @@ mod tests {
         for row in [
             json!({"op":"delete","recipient":ID}),
             json!({"op":"retire","recipient":ID,"pin":"unused"}),
-            json!({"op":"upsert","recipient":ID,"name":"A","callback":"127.0.0.1:12","wakeup":"127.0.0.1:13"}),
+            json!({"op":"upsert","recipient":ID,"name":"A","tr_edition":"2.0","callback":"127.0.0.1:12","wakeup":"127.0.0.1:13"}),
+            json!({"op":"upsert","recipient":ID,"name":"A","bundle":"A","callback":"127.0.0.1:12","wakeup":"127.0.0.1:13"}),
+            json!({"op":"upsert","recipient":ID,"name":"A","tr_edition":"3.0","bundle":"A","callback":"127.0.0.1:12","wakeup":"127.0.0.1:13"}),
+            // SR-001: the end date comes from the certificate, never from the manifest.
+            json!({"op":"upsert","recipient":ID,"name":"A","tr_edition":"2.0","certificate_expires":"2099-01-01T00:00:00Z","bundle":"A","callback":"127.0.0.1:12","wakeup":"127.0.0.1:13"}),
         ] {
             assert!(serde_json::from_value::<ManifestEntry>(row).is_err());
         }
@@ -392,7 +423,7 @@ mod tests {
 
     #[test]
     fn rejects_unprovisioned_handles_and_destinations() {
-        let row = json!({"op":"upsert","recipient":ID,"name":"A","bundle":"A","callback":"127.0.0.1:1000","wakeup":"127.0.0.1:1001"});
+        let row = json!({"op":"upsert","recipient":ID,"name":"A","tr_edition":"2.0","bundle":"A","callback":"127.0.0.1:1000","wakeup":"127.0.0.1:1001"});
         let mut policy = empty_policy();
         assert!(
             policy
@@ -406,6 +437,37 @@ mod tests {
         assert!(check_handle("../a").is_err());
         assert!(check_name("a\nb").is_err());
         assert!(decode_pin(&"f".repeat(63)).is_err());
+    }
+
+    /// SR-001: the recorded end date belongs to the pinned certificate.
+    #[test]
+    fn the_end_date_comes_from_the_pinned_certificate() {
+        use openssl::{ec, hash::MessageDigest, nid::Nid, pkey::PKey, x509::X509};
+        let group = ec::EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(ec::EcKey::generate(&group).unwrap()).unwrap();
+        let mut cert = X509::builder().unwrap();
+        cert.set_pubkey(&key).unwrap();
+        cert.set_not_before(&Asn1Time::from_unix(0).unwrap())
+            .unwrap();
+        cert.set_not_after(&Asn1Time::from_unix(1_860_105_599).unwrap())
+            .unwrap();
+        cert.sign(&key, MessageDigest::sha256()).unwrap();
+        let cert = cert.build();
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("peer.chain.pem"), cert.to_pem().unwrap()).unwrap();
+        let mut policy = empty_policy();
+        policy.root = root.path().canonicalize().unwrap();
+        let pin = smgw_sec::transport::leaf_fingerprint(&cert).unwrap();
+        let bundle = |pin| Bundle {
+            path: PathBuf::new(),
+            pin,
+            pin_hex: String::new(),
+        };
+        assert_eq!(
+            policy.certificate_expires(&bundle(pin)).unwrap(),
+            "2028-12-10T23:59:59Z"
+        );
+        assert!(policy.certificate_expires(&bundle([0; 32])).is_err());
     }
 
     #[cfg(unix)]

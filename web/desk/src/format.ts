@@ -22,6 +22,15 @@ export function instant(value: string): string {
   return utc(Date.parse(value) / 1000);
 }
 
+/** How long before its end a certificate needs attention: an eighth of a gateway's two years. */
+export const EXPIRY_DAYS = 90;
+
+/** Whole days until a certificate ends (negative once it has), when that needs attention. */
+export function expiresSoon(end: string, now = Date.now()): number | null {
+  const days = Math.floor((Date.parse(end) - now) / 86_400_000);
+  return days < EXPIRY_DAYS ? days : null;
+}
+
 /** How far a gateway's clock was from the desk's when it answered. */
 export function drift(gateway: string, desk: string): string {
   const seconds = Math.round((Date.parse(gateway) - Date.parse(desk)) / 1000);

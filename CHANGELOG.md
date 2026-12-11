@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.0
+
+The desk records each gateway's TR-03109-1 edition and certificate end date, and orders only from gateways that have the WAN-API.
+
+### Crates
+
+- **Breaking:** `gwa-events`: `StateChanged` carries `tr_edition` and `certificate_expires`, and the schema of `de.imsys.gateway.state.changed` requires both. The other crates change only their version.
+
+### Administrator (`gwad`, not published)
+
+- **Breaking:** a manifest `upsert` names the gateway's TR-03109-1 edition, `"tr_edition": "1.1"` or `"2.0"`. The desk reads the end date from the pinned certificate. Both are part of the reviewed revision, the API and `de.imsys.gateway.state.changed`. Initialize a fresh database with `gwad init`.
+- A gateway on edition 1.1 has no WAN-API: placing or superseding an order for it is refused with the reason.
+- The directory finds certificates that expire within 90 days (`certificate_before` in the API), and `imsys_gateways_certificate_expiring` counts them.
+- The directory's filter for silent gateways leaves out retired ones, as the metric does.
+- A link that filters by order kind, completed orders, gateway health or firmware opens its view after organization sign-in.
+
 ## 0.9.0
 
 The desk reads what a gateway reports about itself, raises alarms and publishes both as events.

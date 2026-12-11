@@ -17,6 +17,7 @@ axum = { workspace = true, features = ["form", "matched-path"] }
 serde.workspace = true
 serde_json.workspace = true
 smgw-wan = { workspace = true, features = ["transport"] }
+openssl.workspace = true
 smgw-core.workspace = true
 smgw-sec = { workspace = true, features = ["async-tls"] }
 gwa-events = { workspace = true, features = ["envelope"] }
@@ -35,5 +36,4 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [dev-dependencies]
 smgw-wan = { workspace = true, features = ["transport", "cms"] }
-openssl.workspace = true
 tempfile.workspace = true

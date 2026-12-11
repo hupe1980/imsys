@@ -24,5 +24,9 @@ q = "Can I build my own administrator on imsys?"
 a = "Yes. gwad uses published crates: smgw-wan for the signed wake-up, the pinned callback, orders and state reads, gwa-service for the HTTP API, MCP tools and platform tokens, and gwa-events for typed CloudEvents. Your store, workflow and screens stay yours."
 
 [[extra.faq]]
+q = "Which smart meter gateways can imsys administer?"
+a = "Gateways on BSI TR-03109-1 v2.0, the first edition with the WAN-API that carries the orders. A gateway on v1.1 can be in the directory, but takes no order until it is updated. imsys is tested with its own gateway simulator, not with a third-party gateway."
+
+[[extra.faq]]
 q = "Is imsys BSI-certified?"
 a = "No. imsys is pre-1.0 lab software and has not been qualified for field use. It is open source under MIT or Apache-2.0."

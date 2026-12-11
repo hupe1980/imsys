@@ -68,22 +68,28 @@ pub(super) async fn replace_pending(
             if !available {
                 return Err("another GWA worker is active for this recipient".into());
             }
-            let child: i64 = sqlx::query_scalar(
+            let child: Option<i64> = sqlx::query_scalar(
                 "INSERT INTO gwad.jobs(gateway_id,revision,peer_pin,kind,first_utc,created_by,created_label,
                                         client_reference,metering_point,erased_at)
                  SELECT g.id,r.revision,r.peer_pin,j.kind,j.first_utc,$3,$4,j.client_reference,j.metering_point,j.erased_at
                  FROM gwad.jobs j
                  JOIN gwad.gateways g ON g.id=j.gateway_id
                  JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
-                 WHERE j.id=$1 AND r.revision=$2 AND r.active RETURNING id",
+                 WHERE j.id=$1 AND r.revision=$2 AND r.active AND r.tr_edition='2.0' RETURNING id",
             )
             .bind(id)
             .bind(revision)
             .bind(actor)
             .bind(&label)
             .fetch_optional(&mut **tx)
-            .await?
-            .ok_or("gateway retired or replacement revision changed; review the current target")?;
+            .await?;
+            let Some(child) = child else {
+                super::inventory::require_wan_api(tx, gateway).await?;
+                return Err(
+                    "gateway retired or replacement revision changed; review the current target"
+                        .into(),
+                );
+            };
             sqlx::query(
                 "UPDATE gwad.jobs SET state = 'superseded', successor_id = $2, rollover_reason = $3,replaced_by=$4,replaced_label=$5
                  WHERE id = $1",

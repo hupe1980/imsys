@@ -42,6 +42,16 @@ pub(crate) async fn commission(
     pin: [u8; 32],
     key: &str,
 ) -> Result<()> {
+    commission_as(store, recipient, pin, key, inventory::Edition::V2_0).await
+}
+
+pub(crate) async fn commission_as(
+    store: &mut Store,
+    recipient: [u8; 9],
+    pin: [u8; 32],
+    key: &str,
+    tr_edition: inventory::Edition,
+) -> Result<()> {
     use inventory::{Intent, Route};
     let changes = [Intent {
         recipient: recipient.iter().map(|b| format!("{b:02x}")).collect(),
@@ -50,7 +60,9 @@ pub(crate) async fn commission(
             bundle: "test".into(),
             callback: "127.0.0.1:7100".parse()?,
             wakeup: "127.0.0.1:7101".parse()?,
+            tr_edition,
             pin: pin.iter().map(|b| format!("{b:02x}")).collect(),
+            certificate_expires: "2028-12-11T00:00:00Z".into(),
         }),
     }];
     let preview = store.preview_inventory(&changes).await?;
@@ -407,5 +419,36 @@ async fn rollover_contract(
         }
         other => panic!("expected one rollover and one conflict: {other:?}"),
     }
+
+    // SR-003: a gateway without the WAN-API takes no new order, by either route.
+    let pending = a
+        .submit(
+            &format!("{key}-edition"),
+            recipient,
+            None,
+            Kind::State,
+            None,
+        )
+        .await?;
+    let v1 = inventory::Edition::V1_1;
+    commission_as(&mut a, recipient, [4; 32], &format!("{key}-v1"), v1).await?;
+    for refused in [
+        a.submit("no-wan-api", recipient, None, Kind::State, None)
+            .await,
+        a.supersede(pending.id, 4, reason).await,
+    ] {
+        assert!(refused.unwrap_err().to_string().contains("no WAN-API"));
+    }
+    assert_eq!(a.get(pending.id).await?, pending);
+    let repeated = a
+        .submit(
+            &format!("{key}-edition"),
+            recipient,
+            None,
+            Kind::State,
+            None,
+        )
+        .await?;
+    assert_eq!(repeated, pending);
     Ok(())
 }

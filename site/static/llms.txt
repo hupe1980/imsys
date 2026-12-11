@@ -5,18 +5,19 @@
 - Crates: `smgw-core` (TAF metering profiles, wake-up parsing, no heap), `smgw-sec` (Brainpool verification, TLS identities), `smgw-lmn` (DLMS, SML and OMS meter reads), `smgw-wan` (signed wake-up and pinned callback, orders, gateway state and logs, INFO-REPORT), `smgw` (gateway adapters, signed wake-ups), `smgw-cls` (CLS sessions, IEC 61850 to EEBUS), `mme` (electricity meter), `gwa-events` (CloudEvents, `erasure@1`), `gwa-service` (HTTP shell, MCP read tools, platform tokens).
 - Orders: `historic` and `on_demand` deliver to the EMT; `state`, `system_log` and `calibration_log` read the gateway itself. The consumer log is never requested.
 - Events, by signed webhook or `GET /api/v1/events`: `de.imsys.gateway.delivery.accepted`, `.failed`, `.superseded`, `de.imsys.gateway.state.changed`, `de.imsys.gateway.alarm.raised`; none carries a meter value.
+- Gateways: the WAN-API starts with TR-03109-1 v2.0, so a gateway commissioned as v1.1 takes no order. The directory finds open alarms, invalid clocks, silent gateways and TLS certificates that expire within 90 days.
 - MCP: `gwad --mcp` serves only read operations, to viewer credentials. No model runs.
 
 ## Guide
 
 - [Run the administrator, gateway, meter and EMT](https://hupe1980.github.io/imsys/guide/services/): `just demo`, commissioning, orders, gateway state and logs
 - [Build your own administrator](https://hupe1980.github.io/imsys/guide/service-kit/): smgw-wan and gwa-service, the parts gwad uses
-- [REST API](https://hupe1980.github.io/imsys/guide/api/): orders, idempotency, gateway health filters, platform accounts, MCP, probes and metrics
-- [Events and erasure](https://hupe1980.github.io/imsys/guide/events/): CloudEvents catalogue, Standard Webhooks, pull feed, erasure@1
+- [Smart meter gateway REST API](https://hupe1980.github.io/imsys/guide/api/): orders, idempotency, gateway health filters, platform accounts, MCP, probes and metrics
+- [Gateway CloudEvents and GDPR erasure](https://hupe1980.github.io/imsys/guide/events/): CloudEvents catalogue, Standard Webhooks, pull feed, erasure@1
 - [Deploy, back up and restore the desk](https://hupe1980.github.io/imsys/guide/operations/): release image, SBOMs, alarm codes, backup and restore
-- [Workforce sign-in](https://hupe1980.github.io/imsys/guide/workforce/): OpenID Connect, roles, offboarding
+- [Workforce sign-in with OpenID Connect](https://hupe1980.github.io/imsys/guide/workforce/): OpenID Connect, roles, offboarding
 - [Gateway device information and state](https://hupe1980.github.io/imsys/guide/device-info/): WAN-API device information and state objects
-- [Electricity metering](https://hupe1980.github.io/imsys/guide/metering/): TAF 1, 2, 6, 7, 9, 10 and 14
+- [Electricity metering with BSI TAF profiles](https://hupe1980.github.io/imsys/guide/metering/): TAF 1, 2, 6, 7, 9, 10 and 14
 - [Load profiles and maximum demand](https://hupe1980.github.io/imsys/guide/load-profiles/): TAF 8, TAF 15, DLMS, SML and OMS
 - [CLS loopback simulator](https://hupe1980.github.io/imsys/guide/cls/): MMS over HAN and WAN mutual TLS
 - [CLS.EEDI power control](https://hupe1980.github.io/imsys/guide/eedi/): timed consumption limits over MQTT 5

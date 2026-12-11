@@ -466,6 +466,10 @@ def run(bins, work, stack):
         process = Service(stack, bins["gwad"], "ui", AUTO, *options)
         return process, process.until("UI operator ")
 
+    def operations(process):
+        return next(line for line in process.log if line.startswith("OPS ")
+                    ).removeprefix("OPS ").removesuffix("metrics")
+
     def kill(process):
         process.process.kill()
         process.process.wait(timeout=3)
@@ -625,13 +629,15 @@ def run(bins, work, stack):
                                                   {"kind": "device", "id": recipient.lower()}]
     # OPS-1: probes and counts on their own listener, without personal data.
     # The listener is announced before the desk's own address.
-    ops = next(line for line in desk.log if line.startswith("OPS ")).removeprefix("OPS ").removesuffix("metrics")
+    ops = operations(desk)
     with urlopen(ops + "readyz", timeout=5) as ready:
         assert ready.status == 200
     with urlopen(ops + "metrics", timeout=5) as scrape:
         assert scrape.headers["Content-Type"].startswith("application/openmetrics-text")
         metrics = scrape.read().decode()
     assert "imsys_database_up 1" in metrics and 'imsys_events_undelivered{subscriber="meterstore"}' in metrics
+    # Retired by now, so its certificate needs no attention.
+    assert "imsys_gateways_certificate_expiring 0\n" in metrics, metrics
     for private in (recipient, metering_point, unit, prefix, "crash-after-reservation"):
         assert private not in metrics, f"{private} leaked into /metrics"
     listing = command("events", "list", "--limit", "1000").stdout
@@ -650,7 +656,10 @@ def run(bins, work, stack):
     commission(bins["gwad"], work, [upsert(r, f"Load {i}", "test", callback, wakeup)
                for i, r in enumerate(recipients)], prefix + "-load", "Dispatch capacity fixture")
     load_key = command("grant", prefix + "-load", "dispatcher", *recipients).stdout.strip()
-    desk, origin = start_desk()
+    desk, origin = start_desk("--ops-listen", AUTO)
+    # The lab's certificates last seven days.
+    with urlopen(operations(desk) + "metrics", timeout=5) as scrape:
+        assert "imsys_gateways_certificate_expiring 20\n" in scrape.read().decode()
     jobs = [submit_order(origin, load_key, r, f"load-{i}", 1)["id"] for i, r in enumerate(recipients)]
     for job_id in jobs:
         api(origin, load_key, f"v1/orders/{job_id}/dispatches", {"after": 0}, 202)

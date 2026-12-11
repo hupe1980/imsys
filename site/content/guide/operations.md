@@ -9,10 +9,10 @@ Each release publishes `gwad` with the built desk as `ghcr.io/hupe1980/imsys-gwa
 ## Verify the image
 
 ```sh
-gh attestation verify oci://ghcr.io/hupe1980/imsys-gwad:0.9.0 --repo hupe1980/imsys
-gh attestation verify oci://ghcr.io/hupe1980/imsys-gwad:0.9.0 --repo hupe1980/imsys \
+gh attestation verify oci://ghcr.io/hupe1980/imsys-gwad:0.10.0 --repo hupe1980/imsys
+gh attestation verify oci://ghcr.io/hupe1980/imsys-gwad:0.10.0 --repo hupe1980/imsys \
   --predicate-type https://cyclonedx.org/bom
-gh attestation verify oci://ghcr.io/hupe1980/imsys-gwad:0.9.0 --repo hupe1980/imsys \
+gh attestation verify oci://ghcr.io/hupe1980/imsys-gwad:0.10.0 --repo hupe1980/imsys \
   --predicate-type https://spdx.dev/Document/v2.3
 ```
 
@@ -26,18 +26,18 @@ The desk listens on loopback only, so your TLS proxy must share its network name
 docker run -d --name gwad \
   -e GWAD_DATABASE_URL -e GWAD_PROVISIONING=/etc/gwad/provisioning.json \
   -v /srv/gwad:/etc/gwad:ro -p 443:8443 -p 127.0.0.1:9464:9464 \
-  ghcr.io/hupe1980/imsys-gwad:0.9.0
+  ghcr.io/hupe1980/imsys-gwad:0.10.0
 docker run -d --network container:gwad -v /srv/proxy:/etc/proxy:ro your-tls-proxy
 ```
 
 The default command serves the desk on `127.0.0.1:8080` and the [probes and metrics](../api/#probes-and-metrics) on port 9464. To serve the [MCP tools](../api/#agents-over-mcp), add `--mcp`:
 
 ```sh
-docker run ... ghcr.io/hupe1980/imsys-gwad:0.9.0 \
+docker run ... ghcr.io/hupe1980/imsys-gwad:0.10.0 \
   ui 127.0.0.1:8080 --desk /usr/share/gwad/desk --ops-listen 0.0.0.0:9464 --mcp
 ```
 
-Configure the proxy as the [workforce guide](../workforce/) describes, and publish `/mcp` if you serve it. `gwad` needs PostgreSQL 18. Run `gwad init` once against a fresh database: `docker run --rm -e GWAD_DATABASE_URL ghcr.io/hupe1980/imsys-gwad:0.9.0 init`.
+Configure the proxy as the [workforce guide](../workforce/) describes, and publish `/mcp` if you serve it. `gwad` needs PostgreSQL 18. Run `gwad init` once against a fresh database: `docker run --rm -e GWAD_DATABASE_URL ghcr.io/hupe1980/imsys-gwad:0.10.0 init`.
 
 ## Watch the fleet
 
@@ -49,7 +49,9 @@ GWAD_ALARM_EVENTS=FNN.16004,TST.4
 
 A fetched log entry with one of these codes, in any sub-event, opens an alarm and sends `de.imsys.gateway.alarm.raised`. An invalid clock always does. A malformed list stops the desk at start.
 
-The desk contacts a gateway only when a dispatcher orders it, so a gateway nobody has ordered for a day counts as silent. Alert on `imsys_alarms_open`, `imsys_gateways_clock_unsynchronized` and `imsys_gateways_silent` from the [metrics](../api/#probes-and-metrics).
+The desk contacts a gateway only when a dispatcher orders it, so a gateway nobody has ordered for a day counts as silent. Alert on `imsys_alarms_open`, `imsys_gateways_clock_unsynchronized`, `imsys_gateways_silent` and `imsys_gateways_certificate_expiring` from the [metrics](../api/#probes-and-metrics).
+
+A gateway whose TLS certificate has expired cannot connect. Gateway certificates last two years ([TR-03109-4](https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Standards-und-Zertifizierung/Smart-metering/Smart-Meterin-PKI/TechnRichtlinie/tr_03109-4.html)), so the desk flags one 90 days before its end. [Commission the renewed certificate](../services/#replace-a-pending-order-after-certificate-rollover) before then.
 
 ## Back up
 

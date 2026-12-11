@@ -16,7 +16,7 @@ export interface paths {
         put?: never;
         /**
          * Order a commissioned gateway to deliver or to report its state
-         * @description Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.
+         * @description Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. A gateway below TR-03109-1 v2.0 has no WAN-API and takes no order (`409`). The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.
          */
         post: operations["submitOrder"];
         delete?: never;
@@ -111,7 +111,7 @@ export interface paths {
         };
         /**
          * Search the gateways in the employee's assignments
-         * @description Gateways the caller may see, ordered by name, 50 per page, with their last contact, clock, firmware and open alarms. `search` matches the start of a name or an exact recipient; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported.
+         * @description Gateways the caller may see, ordered by name, 50 per page, with their TR edition, certificate end date, last contact, clock, firmware and open alarms. `search` matches the start of a name or an exact recipient; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported.
          */
         get: operations["listGateways"];
         put?: never;
@@ -131,7 +131,7 @@ export interface paths {
         };
         /**
          * Show a gateway's current revision, history and installation
-         * @description One gateway: its name, active revision and certificate pin, its revision history, and the metering point and units bound to it.
+         * @description One gateway: its name, active revision, TR edition, certificate pin and end date, its revision history, and the metering point and units bound to it.
          */
         get: operations["getGateway"];
         put?: never;
@@ -425,6 +425,16 @@ export interface components {
             revision: number;
             active: boolean;
             /**
+             * @description The TR-03109-1 edition the gateway is certified for. Orders need 2.0.
+             * @enum {string}
+             */
+            tr_edition: "1.1" | "2.0";
+            /**
+             * Format: date-time
+             * @description When its pinned TLS certificate expires.
+             */
+            certificate_expires: string;
+            /**
              * Format: date-time
              * @description When it last answered an order, whatever the answer.
              */
@@ -447,12 +457,32 @@ export interface components {
             active: boolean;
             /** @description SHA-256 of the current certificate. */
             pin: string;
+            /**
+             * @description The TR-03109-1 edition the gateway is certified for. Orders need 2.0.
+             * @enum {string}
+             */
+            tr_edition: "1.1" | "2.0";
+            /**
+             * Format: date-time
+             * @description When its pinned TLS certificate expires.
+             */
+            certificate_expires: string;
             history: {
                 revisions: {
                     revision: number;
                     active: boolean;
                     name: string;
                     pin: string;
+                    /**
+                     * @description The TR-03109-1 edition the gateway is certified for. Orders need 2.0.
+                     * @enum {string}
+                     */
+                    tr_edition: "1.1" | "2.0";
+                    /**
+                     * Format: date-time
+                     * @description When its pinned TLS certificate expires.
+                     */
+                    certificate_expires: string;
                     actor: string;
                     reason: string;
                     /** @description The commissioning request ID. */
@@ -765,7 +795,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description The gateway's revision changed or it was retired, or an identical request is still being processed (with `Retry-After`) */
+            /** @description The gateway's revision changed it was retired or it has no WAN-API, or an identical request is still being processed (with `Retry-After`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -936,7 +966,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description The order is not pending or the revision is not the current one */
+            /** @description The order is not pending, the revision is not the current one, or the gateway has no WAN-API */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -965,6 +995,8 @@ export interface operations {
                 firmware?: string;
                 /** @description Only gateways with an alarm nobody has acknowledged. */
                 alarm?: "open";
+                /** @description Only gateways whose TLS certificate expires before this instant. */
+                certificate_before?: string;
                 /** @description Cursor from `next`. */
                 after?: string;
             };

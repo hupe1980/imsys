@@ -1,5 +1,5 @@
 +++
-title = "Electricity metering"
+title = "Electricity metering with BSI TAF profiles"
 description = "Run Rust examples for the seven BSI v1.1 metering use cases, from monthly billing closes to TAF 14 measurement blocks for value-added services."
 weight = 1
 +++

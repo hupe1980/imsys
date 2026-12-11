@@ -113,6 +113,10 @@ pub struct StateChanged {
     pub revision: i64,
     /// `false` once the gateway is retired.
     pub active: bool,
+    /// The TR-03109-1 edition it is certified for, such as `2.0`. The WAN-API needs 2.0.
+    pub tr_edition: String,
+    /// When its TLS certificate expires, RFC 3339 in UTC. The gateway cannot connect afterwards.
+    pub certificate_expires: String,
     /// When it last answered an order, RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_contact: Option<String>,

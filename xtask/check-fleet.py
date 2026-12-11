@@ -193,6 +193,8 @@ def check_scale():
     work, gwad = Path(os.environ["IMSYS_LAB_DIR"]), os.environ["IMSYS_GWAD"]
     route = loads((work / "initial.manifest.json").read_text())[0]
     fleet = [{**route, "recipient": f"0e53434103{n:08x}", "name": f"Scale {n:04}"} for n in range(1000)]
+    old = fleet[0]
+    old["tr_edition"] = "1.1"
     policy = Path(os.environ["GWAD_PROVISIONING"])
     original = policy.read_text()
     rules = loads(original)
@@ -217,6 +219,23 @@ def check_scale():
     assert found == 1000, found
     assert first_page < 1, first_page
     print(f"Found 1,000 silent gateways, the first page in {first_page * 1000:.0f} ms.")
+    # 042 SC-001: the lab's certificates last seven days, so all of them end within 90.
+    instant = lambda seconds: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + seconds))
+    start = time.monotonic()
+    page = api(everyone, f"v1/gateways?search=Scale&certificate_before={instant(90 * 86_400)}")
+    took = time.monotonic() - start
+    assert len(page["gateways"]) == 50 and page["next"] and took < 0.2, (len(page["gateways"]), took)
+    assert page["gateways"][0]["tr_edition"] == "1.1" and page["gateways"][1]["tr_edition"] == "2.0"
+    assert api(everyone, f"v1/gateways?certificate_before={instant(0)}")["gateways"] == []
+    api(everyone, "v1/gateways?certificate_before=soon", status=400)
+    # 042 SR-003: a gateway without the WAN-API takes no order, from the API or the command line.
+    dispatcher = grant("scale-dispatch", "dispatcher", old["recipient"])
+    submit_order(origin, dispatcher, old["recipient"], "old-edition", 1, kind="state", status=409)
+    cli = subprocess.run([gwad, "submit", "old-edition", old["recipient"], "--state"],
+                         capture_output=True, text=True)
+    assert cli.returncode == 1 and "no WAN-API" in cli.stderr, cli
+    assert api(dispatcher, "v1/orders")["orders"] == []
+    print(f"Found expiring certificates in {took * 1000:.0f} ms and refused orders for a v1.1 gateway.")
 
 
 def run():

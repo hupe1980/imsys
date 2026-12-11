@@ -1,5 +1,5 @@
 +++
-title = "REST API"
+title = "Smart meter gateway REST API"
 description = "Order deliveries and gateway reads with your own reference, retry safely, find unhealthy gateways, follow events and connect platforms or agents."
 weight = 13
 +++
@@ -84,6 +84,7 @@ The answer is `201 Created` with the order and its `Location`. A reference is 1 
 | No reference, or no `Idempotency-Key` | `400` |
 | An `Idempotency-Key` that differs from `client_reference` | `400` |
 | A repeat while the first request still holds the reference | `409` with `Retry-After`: repeat it unchanged |
+| An order for a gateway on TR-03109-1 v1.1 | `409`: it has no WAN-API and takes no order |
 
 The desk remembers a reference for as long as the order exists, and it never deletes orders. A reference is therefore never executed twice, however late it comes back.
 
@@ -110,9 +111,10 @@ Only the gateway's framed answer counts. A connection that ends before it leaves
 | `alarm=open` | with an alarm nobody has acknowledged |
 | `clock=unsynchronized` | whose last state read reported an invalid clock |
 | `contact_before=2026-12-10T08:00:00Z` | that last answered an order before then, or never |
+| `certificate_before=2027-03-11T08:00:00Z` | whose TLS certificate expires before then |
 | `firmware=<version>` | that last reported exactly this version |
 
-Each entry carries its last contact, clock, firmware and number of open alarms. `GET …/{recipient}/state` returns everything the gateway last reported, when it was read and its alarms; it never contacts the gateway. `GET …/{recipient}/log` lists stored entries newest first, filtered by `log` (`system` or `calibration`) and `search`.
+Each entry carries its TR-03109-1 edition, certificate end date, last contact, clock, firmware and number of open alarms. `GET …/{recipient}/state` returns everything the gateway last reported, when it was read and its alarms; it never contacts the gateway. `GET …/{recipient}/log` lists stored entries newest first, filtered by `log` (`system` or `calibration`) and `search`.
 
 ## Problem details
 
@@ -188,6 +190,7 @@ gwad ui 127.0.0.1:8080 --ops-listen 0.0.0.0:9464
 | `imsys_gateways{state}` | Gateways in the inventory, `active` or `retired` |
 | `imsys_gateways_clock_unsynchronized` | Active gateways whose last state read reported an invalid clock |
 | `imsys_gateways_silent` | Active gateways that have not answered an order for 24 hours, or never |
+| `imsys_gateways_certificate_expiring` | Active gateways whose TLS certificate expires within 90 days, or has expired |
 | `imsys_alarms_open` | Alarms nobody has acknowledged |
 | `imsys_events_undelivered{subscriber}` | Events a configured subscriber has not acknowledged |
 | `imsys_authentications_total{kind,outcome}` | Authentications by `credential`, `session` or `account`, and `accepted`, `refused` or `unavailable` |

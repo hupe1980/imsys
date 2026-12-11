@@ -1,5 +1,6 @@
 // Views are hash routes in the form the organization sign-in may return to
 // (`#orders?…`, `#order/7`): the desk's server checks that grammar before redirecting.
+// A new filter needs a link in `links.json`, which the server's check is tested against.
 import { useSyncExternalStore } from "react";
 
 export interface Route {

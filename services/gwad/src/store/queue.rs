@@ -2,6 +2,17 @@ use super::{Kind, Result, Store};
 
 use sqlx::{Postgres, QueryBuilder, Row};
 
+/// Order states as the API filters by them and the sign-in return restores them.
+pub const STATES: [&str; 5] = ["pending", "accepted", "completed", "failed", "superseded"];
+pub const DISPATCH_STATES: [&str; 6] = [
+    "queued",
+    "running",
+    "retry_wait",
+    "completed",
+    "stopped",
+    "closed",
+];
+
 #[derive(serde::Serialize)]
 pub struct ReceiptSummary {
     pub number: i32,

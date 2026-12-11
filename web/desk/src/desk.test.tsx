@@ -1,14 +1,46 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import links from "../links.json";
+import { parse } from "./route";
 import { desk, dispatcher, serve } from "./test-support";
+import { dispatchStates, kinds, states } from "./ui";
+import { healthFilters } from "./views/Gateways";
 
 const credentialMode = { body: { sign_in: "credential" } };
 const page = (orders: unknown[]) => ({ body: { orders, next: null, previous: null } });
+const soon = new Date(Date.now() + 10.5 * 86_400_000).toISOString();
+const demo = {
+  recipient: "0e5453540000000001",
+  name: "Demo",
+  revision: 3,
+  active: true,
+  tr_edition: "2.0",
+  certificate_expires: "2099-01-01T00:00:00Z",
+};
 const hostile = '<img src=x onerror="window.pwned=1">';
 
 beforeEach(() => sessionStorage.setItem("imsys-access", "secret"));
 afterEach(() => vi.unstubAllGlobals());
+
+describe("links.json", () => {
+  // `gwad` restores every link of this list after organization sign-in.
+  it("has a link for every filter the desk offers", () => {
+    const offered = {
+      health: healthFilters,
+      kind: kinds,
+      state: states,
+      dispatch_state: dispatchStates,
+    };
+    const linked = links.map((hash) => parse(hash).query);
+    for (const [field, values] of Object.entries(offered))
+      for (const value of Object.keys(values))
+        expect(
+          linked.some((query) => query.get(field) === value),
+          `${field}=${value}`,
+        ).toBe(true);
+  });
+});
 
 describe("the desk", () => {
   it("renders API text as text (SR-002)", async () => {
@@ -17,7 +49,7 @@ describe("the desk", () => {
       "GET /api/v1/session": { body: dispatcher },
       "GET /api/v1/gateways": {
         body: {
-          gateways: [{ recipient: "0e5453540000000001", name: hostile, revision: 1, active: true }],
+          gateways: [{ ...demo, name: hostile }],
           next: null,
         },
       },
@@ -84,7 +116,7 @@ describe("the desk", () => {
       "GET /api/v1/session": { body: dispatcher },
       "GET /api/v1/gateways?status=active": {
         body: {
-          gateways: [{ recipient: "0e5453540000000001", name: "Demo", revision: 3, active: true }],
+          gateways: [demo],
           next: null,
         },
       },
@@ -112,7 +144,7 @@ describe("the desk", () => {
       "GET /api/v1/session": { body: dispatcher },
       "GET /api/v1/gateways?status=active": {
         body: {
-          gateways: [{ recipient: "0e5453540000000001", name: "Demo", revision: 3, active: true }],
+          gateways: [demo],
           next: null,
         },
       },
@@ -177,6 +209,8 @@ describe("the desk", () => {
       revision: 3,
       active: true,
       pin: "a".repeat(64),
+      tr_edition: "2.0",
+      certificate_expires: "2099-01-01T00:00:00Z",
       history: { revisions: [], next: null },
       installation: null,
     };
@@ -214,10 +248,10 @@ describe("the desk", () => {
       repetitions: null,
       arguments: [],
     });
-    const routes = (user = dispatcher) => ({
+    const routes = (user = dispatcher, changes = {}) => ({
       "GET /desk.json": credentialMode,
       "GET /api/v1/session": { body: user },
-      [`GET /api/v1/gateways/${recipient}`]: { body: gateway },
+      [`GET /api/v1/gateways/${recipient}`]: { body: { ...gateway, ...changes } },
       [`GET /api/v1/gateways/${recipient}/state`]: { body: state },
       [`GET /api/v1/gateways/${recipient}/log`]: {
         body: { entries: [entry(9), entry(4)], next: null },
@@ -283,6 +317,31 @@ describe("the desk", () => {
       const age = Date.now() - Date.parse(query.get("contact_before") ?? "");
       expect(Math.round(age / 3_600_000)).toBe(24);
       expect(query.has("health")).toBe(false);
+      expect(query.get("status")).toBe("active");
+    });
+
+    it("warns before a certificate expires and filters by it", async () => {
+      const calls = serve({
+        ...routes(),
+        "GET /api/v1/gateways": {
+          body: { gateways: [{ ...demo, certificate_expires: soon }], next: null },
+        },
+      });
+      desk("#routes?health=certificate");
+      expect(await screen.findByText("Certificate expires in 10 days")).toBeTruthy();
+      const list = calls.find((c) => new URL(c.url).pathname === "/api/v1/gateways");
+      const query = new URL(list?.url ?? "").searchParams;
+      const ahead = Date.parse(query.get("certificate_before") ?? "") - Date.now();
+      expect(Math.round(ahead / 86_400_000)).toBe(90);
+    });
+
+    it("offers no order to a gateway without the WAN-API", async () => {
+      serve(routes(dispatcher, { tr_edition: "1.1" }));
+      desk(`#gateway/${recipient}`);
+      expect(await screen.findByText(/This gateway takes no orders/)).toBeTruthy();
+      await screen.findByText(/30 min behind/);
+      expect(screen.queryByRole("link", { name: "New order" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Refresh state" })).toBeNull();
     });
   });
 });

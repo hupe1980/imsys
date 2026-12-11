@@ -45,7 +45,7 @@ Open a gateway in **Gateway directory** and choose **Refresh state**. The desk p
 
 An alarm opens when a gateway reports an invalid clock, or when a log entry carries an event code you [watch](../operations/#watch-the-fleet). Each cause has at most one open alarm per gateway. A dispatcher closes it with a note; if the cause is still there at the next read, it opens again.
 
-In the directory, **Needs attention** lists the gateways with an open alarm, with an invalid clock, or silent for 24 hours. **Firmware** finds every gateway on one version.
+In the directory, **Needs attention** lists the gateways with an open alarm, with an invalid clock, silent for 24 hours, or with a certificate that expires within 90 days. **Firmware** finds every gateway on one version. The lab's certificates last seven days, so every demo gateway shows one that expires.
 
 The administrator may read the system and calibration logs. The consumer log belongs to the consumer, and nothing in imsys requests it.
 
@@ -112,13 +112,15 @@ cat > "$GWAD_PROVISIONING" <<EOF
 EOF
 cat > target/services-state/gateways.json <<'EOF'
 [{"op":"upsert","recipient":"0e5453540000000001","name":"Demo gateway",
-  "bundle":"demo","callback":"127.0.0.1:41002","wakeup":"127.0.0.1:41001"}]
+  "tr_edition":"2.0","bundle":"demo","callback":"127.0.0.1:41002","wakeup":"127.0.0.1:41001"}]
 EOF
 target/debug/gwad inventory preview target/services-state/gateways.json > target/services-state/review.json
 cat target/services-state/review.json
 ```
 
-Check each recipient, before/after revision, fingerprint and pending-order count. Apply the reviewed file with a unique request ID and reason. Repeat the same command to recover its receipt after a disconnect. A conflict requires a fresh preview. Each manifest can contain up to 500 recipients and 1 MiB of JSON.
+`tr_edition` is the TR-03109-1 edition the gateway is certified for, `1.1` or `2.0`. The WAN-API starts with 2.0, so a gateway on 1.1 stays in the inventory and takes no order. `preview` reads `certificate_expires` from the pinned certificate.
+
+Check each recipient, before/after revision, edition, fingerprint, certificate end date and pending-order count. Apply the reviewed file with a unique request ID and reason. Repeat the same command to recover its receipt after a disconnect. A conflict requires a fresh preview. Each manifest can contain up to 500 recipients and 1 MiB of JSON.
 
 ```sh
 target/debug/gwad inventory apply target/services-state/review.json lab-install --reason "Commission demo gateway"

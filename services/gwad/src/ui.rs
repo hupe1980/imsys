@@ -4,8 +4,11 @@ use super::{
     Result, background,
     ops::{self, Ops},
     store::{
-        Job, Kind, Reused, State as JobState, Store, inventory::HealthFilter, queue::OrderFilter,
-        receipts::Admission, valid_reference,
+        Job, Kind, Reused, State as JobState, Store,
+        inventory::HealthFilter,
+        queue::{DISPATCH_STATES, OrderFilter, STATES},
+        receipts::Admission,
+        valid_reference,
     },
 };
 use super::{
@@ -448,10 +451,7 @@ async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) ->
         return Err(invalid("Choose a single page direction."));
     }
     if let Some(s) = q.state.as_deref()
-        && !matches!(
-            s,
-            "pending" | "accepted" | "completed" | "failed" | "superseded"
-        )
+        && !STATES.contains(&s)
     {
         return Err(invalid("Unknown order status."));
     }
@@ -461,10 +461,7 @@ async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) ->
         .map(|k| Kind::parse(k).ok_or_else(|| invalid("Unknown order kind.")))
         .transpose()?;
     if let Some(value) = q.dispatch_state.as_deref()
-        && !matches!(
-            value,
-            "queued" | "running" | "retry_wait" | "completed" | "stopped" | "closed"
-        )
+        && !DISPATCH_STATES.contains(&value)
     {
         return Err(invalid("Unknown dispatch status."));
     }
@@ -511,6 +508,7 @@ struct GatewaysQuery {
     clock: Option<String>,
     firmware: Option<String>,
     alarm: Option<String>,
+    certificate_before: Option<String>,
     after: Option<String>,
 }
 
@@ -527,12 +525,13 @@ async fn gateways_page(
         None => None,
         _ => return Err(invalid("Choose active or retired gateways.")),
     };
-    let contact_before = q
-        .contact_before
-        .as_deref()
-        .map(|at| OffsetDateTime::parse(at, &Rfc3339).map(OffsetDateTime::unix_timestamp))
-        .transpose()
-        .map_err(|_| invalid("contact_before is an RFC 3339 instant."))?;
+    let instant = |name: &str, at: Option<&str>| {
+        at.map(|at| OffsetDateTime::parse(at, &Rfc3339).map(OffsetDateTime::unix_timestamp))
+            .transpose()
+            .map_err(|_| invalid(format!("{name} is an RFC 3339 instant.")))
+    };
+    let contact_before = instant("contact_before", q.contact_before.as_deref())?;
+    let certificate_before = instant("certificate_before", q.certificate_before.as_deref())?;
     if q.clock.as_deref().is_some_and(|c| c != "unsynchronized") {
         return Err(invalid("The clock filter is unsynchronized."));
     }
@@ -550,6 +549,7 @@ async fn gateways_page(
         unsynchronized: q.clock.is_some(),
         firmware: q.firmware.filter(|f| !f.is_empty()),
         open_alarm: q.alarm.is_some(),
+        certificate_before,
     };
     let page = employee_store(&user)
         .await?
@@ -608,6 +608,8 @@ async fn gateway_detail(
         "revision": current.revision,
         "active": current.active,
         "pin": current.route.pin,
+        "tr_edition": current.route.tr_edition,
+        "certificate_expires": current.route.certificate_expires,
         "history": history,
         "installation": installation,
     })))

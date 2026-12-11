@@ -5,6 +5,7 @@ import { useAction, useFeedback } from "../feedback";
 import { fromUtcInput, utcInput } from "../format";
 import { gatewayReturn, go, link } from "../route";
 import { Back, Button, fieldClass, kinds, Panel, Title } from "../ui";
+import { takesOrders } from "./Gateways";
 import { Loading, Unavailable } from "./Unavailable";
 
 type Kind = "historic" | "on_demand";
@@ -33,11 +34,10 @@ export function NewOrder({ query }: { query: URLSearchParams }) {
   const options = useQuery({
     queryKey: ["new-order", recipient],
     queryFn: async () =>
-      recipient
-        ? [
-            await data(api.GET("/gateways/{recipient}", { params: { path: { recipient } } })),
-          ].filter((gateway) => gateway.active)
-        : (await data(api.GET("/gateways", { params: { query: { status: "active" } } }))).gateways,
+      (recipient
+        ? [await data(api.GET("/gateways/{recipient}", { params: { path: { recipient } } }))]
+        : (await data(api.GET("/gateways", { params: { query: { status: "active" } } }))).gateways
+      ).filter(takesOrders),
   });
   const { run, pending } = useAction();
   const { announce } = useFeedback();
@@ -176,7 +176,10 @@ export function NewOrder({ query }: { query: URLSearchParams }) {
           </form>
         ) : (
           <>
-            <p>No active assigned gateway is available for this order.</p>
+            <p>
+              No assigned gateway can take this order. It needs an active gateway on TR-03109-1
+              v2.0.
+            </p>
             <a href="#routes">Open gateway directory</a>
           </>
         )}

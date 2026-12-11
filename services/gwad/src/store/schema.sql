@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS gwad.gateway_revisions (
     callback text NOT NULL,
     wakeup text NOT NULL,
     peer_pin bytea NOT NULL CHECK (octet_length(peer_pin) = 32),
+    -- TR-03109-1 edition. The WAN-API, and with it every order, starts with 2.0.
+    tr_edition text NOT NULL CHECK (tr_edition IN ('1.1','2.0')),
+    -- End of the pinned certificate; TLS refuses the gateway from then on.
+    certificate_expires timestamptz NOT NULL,
     request_id text NOT NULL REFERENCES gwad.inventory_receipts,
     PRIMARY KEY (gateway_id, revision),
     UNIQUE (gateway_id, revision, peer_pin)

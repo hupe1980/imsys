@@ -105,6 +105,8 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
                     recipient: smgw_wan::FIXTURE_RECIPIENT,
                     revision: 3,
                     active: true,
+                    tr_edition: "2.0".into(),
+                    certificate_expires: "2028-10-02T08:14:00Z".into(),
                     last_contact: Some("2026-11-30T06:50:02Z".into()),
                     state: Some((
                         "2026-11-30T06:50:02Z".into(),

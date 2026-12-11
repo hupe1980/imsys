@@ -210,6 +210,8 @@ pub(crate) struct GatewayFacts {
     pub recipient: [u8; 9],
     pub revision: i64,
     pub active: bool,
+    pub tr_edition: String,
+    pub certificate_expires: String,
     pub last_contact: Option<String>,
     /// The last state read and when.
     pub state: Option<(String, Value)>,
@@ -224,6 +226,8 @@ pub(crate) fn state_fact(facts: &GatewayFacts, actor: Actor) -> Fact {
         "identification": smgw_wan::identification(&facts.recipient),
         "revision": facts.revision,
         "active": facts.active,
+        "tr_edition": facts.tr_edition,
+        "certificate_expires": facts.certificate_expires,
     });
     if let Some(at) = &facts.last_contact {
         data["last_contact"] = json!(at);
@@ -242,7 +246,8 @@ pub(crate) async fn state_changed(
     actor: &Actor,
 ) -> Result<()> {
     let row = sqlx::query(
-        "SELECT g.recipient,r.revision,r.active,s.state::text AS state,
+        "SELECT g.recipient,r.revision,r.active,r.tr_edition,s.state::text AS state,
+           to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires,
            to_char(g.last_contact AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_contact,
            to_char(s.read_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS read_at
          FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
@@ -259,6 +264,8 @@ pub(crate) async fn state_changed(
         recipient: row.try_get::<&[u8], _>("recipient")?.try_into()?,
         revision: row.try_get("revision")?,
         active: row.try_get("active")?,
+        tr_edition: row.try_get("tr_edition")?,
+        certificate_expires: row.try_get("certificate_expires")?,
         last_contact: row.try_get("last_contact")?,
         state,
     };

@@ -54,7 +54,7 @@ A historic order covers three quarter-hour slots; `--on-demand` orders the curre
 
 ## State, logs and alarms
 
-A gateway's page shows its last contact, clock, firmware, security module, firmware update and visible meters, its alarms and its stored logs. **Refresh state** and **Fetch … log** place and dispatch the order in one step. A read is all or nothing, and a log read continues where the last one ended. The directory filters by open alarm, invalid clock, silence and firmware version.
+A gateway's page shows its last contact, clock, firmware, security module, firmware update and visible meters, its alarms and its stored logs. **Refresh state** and **Fetch … log** place and dispatch the order in one step. A read is all or nothing, and a log read continues where the last one ended. The directory filters by open alarm, invalid clock, silence, expiring certificate and firmware version. A gateway commissioned as TR-03109-1 v1.1 has no WAN-API and takes no order.
 
 `GWAD_ALARM_EVENTS=FNN.16004,…` names the log events that raise an alarm; an invalid clock always does. [Watch the fleet](../../site/content/guide/operations.md#watch-the-fleet)
 

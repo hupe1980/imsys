@@ -3,6 +3,7 @@
   "authtype": "user",
   "data": {
     "active": true,
+    "certificate_expires": "2028-10-02T08:14:00Z",
     "gateway": "0e5453540000000001",
     "identification": "ETST0000000001",
     "last_contact": "2026-11-30T06:50:02Z",
@@ -33,7 +34,8 @@
           11
         ]
       }
-    }
+    },
+    "tr_edition": "2.0"
   },
   "datacategory": "standard",
   "dataclassification": "confidential",

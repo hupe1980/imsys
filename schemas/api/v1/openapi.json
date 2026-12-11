@@ -163,7 +163,7 @@
           "orders"
         ],
         "summary": "Order a commissioned gateway to deliver or to report its state",
-        "description": "Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.",
+        "description": "Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. A gateway below TR-03109-1 v2.0 has no WAN-API and takes no order (`409`). The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.",
         "x-idempotency": {
           "header": "Idempotency-Key",
           "body": "client_reference",
@@ -225,7 +225,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The gateway's revision changed or it was retired, or an identical request is still being processed (with `Retry-After`)",
+            "description": "The gateway's revision changed it was retired or it has no WAN-API, or an identical request is still being processed (with `Retry-After`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -546,7 +546,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The order is not pending or the revision is not the current one",
+            "description": "The order is not pending, the revision is not the current one, or the gateway has no WAN-API",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -643,6 +643,15 @@
             }
           },
           {
+            "name": "certificate_before",
+            "in": "query",
+            "description": "Only gateways whose TLS certificate expires before this instant.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
             "name": "after",
             "in": "query",
             "description": "Cursor from `next`.",
@@ -678,7 +687,7 @@
             "$ref": "#/components/responses/Timeout"
           }
         },
-        "description": "Gateways the caller may see, ordered by name, 50 per page, with their last contact, clock, firmware and open alarms. `search` matches the start of a name or an exact recipient; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported."
+        "description": "Gateways the caller may see, ordered by name, 50 per page, with their TR edition, certificate end date, last contact, clock, firmware and open alarms. `search` matches the start of a name or an exact recipient; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported."
       }
     },
     "/gateways/{recipient}": {
@@ -744,7 +753,7 @@
             "$ref": "#/components/responses/Timeout"
           }
         },
-        "description": "One gateway: its name, active revision and certificate pin, its revision history, and the metering point and units bound to it."
+        "description": "One gateway: its name, active revision, TR edition, certificate pin and end date, its revision history, and the metering point and units bound to it."
       }
     },
     "/gateways/{recipient}/state": {
@@ -1731,6 +1740,8 @@
           "name",
           "revision",
           "active",
+          "tr_edition",
+          "certificate_expires",
           "last_contact",
           "clock_synchronized",
           "firmware",
@@ -1751,6 +1762,19 @@
           },
           "active": {
             "type": "boolean"
+          },
+          "tr_edition": {
+            "type": "string",
+            "enum": [
+              "1.1",
+              "2.0"
+            ],
+            "description": "The TR-03109-1 edition the gateway is certified for. Orders need 2.0."
+          },
+          "certificate_expires": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When its pinned TLS certificate expires."
           },
           "last_contact": {
             "type": [
@@ -1811,6 +1835,8 @@
           "revision",
           "active",
           "pin",
+          "tr_edition",
+          "certificate_expires",
           "history",
           "installation"
         ],
@@ -1835,6 +1861,19 @@
             "pattern": "^[0-9a-f]{64}$",
             "description": "SHA-256 of the current certificate."
           },
+          "tr_edition": {
+            "type": "string",
+            "enum": [
+              "1.1",
+              "2.0"
+            ],
+            "description": "The TR-03109-1 edition the gateway is certified for. Orders need 2.0."
+          },
+          "certificate_expires": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When its pinned TLS certificate expires."
+          },
           "history": {
             "type": "object",
             "additionalProperties": false,
@@ -1853,6 +1892,8 @@
                     "active",
                     "name",
                     "pin",
+                    "tr_edition",
+                    "certificate_expires",
                     "actor",
                     "reason",
                     "receipt",
@@ -1870,6 +1911,19 @@
                     },
                     "pin": {
                       "type": "string"
+                    },
+                    "tr_edition": {
+                      "type": "string",
+                      "enum": [
+                        "1.1",
+                        "2.0"
+                      ],
+                      "description": "The TR-03109-1 edition the gateway is certified for. Orders need 2.0."
+                    },
+                    "certificate_expires": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When its pinned TLS certificate expires."
                     },
                     "actor": {
                       "type": "string"

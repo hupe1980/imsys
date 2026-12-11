@@ -243,11 +243,11 @@ function Log({ recipient }: { recipient: string }) {
 export function GatewayState({
   recipient,
   revision,
-  active,
+  orders,
 }: {
   recipient: string;
   revision: number;
-  active: boolean;
+  orders: boolean;
 }) {
   const user = useUser();
   const view = useQuery({
@@ -259,7 +259,7 @@ export function GatewayState({
   if (!view.data) return <Loading />;
   const { state: s, read_at, last_contact, order, alarms, identification } = view.data;
   const skew = s && read_at ? drift(s.clock.current_time, read_at) : null;
-  const can = user.writable && active;
+  const can = user.writable && orders;
   return (
     <>
       <Panel

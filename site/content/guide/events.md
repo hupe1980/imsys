@@ -1,5 +1,5 @@
 +++
-title = "Events and erasure"
+title = "Gateway CloudEvents and GDPR erasure"
 description = "Signed CloudEvents for delivery answers, gateway state and alarms, by webhook or pull feed, and how erasure@1 erases a household."
 weight = 12
 +++
@@ -11,7 +11,7 @@ The desk tells other platforms how each gateway answered its order, what a gatew
 - `de.imsys.gateway.delivery.accepted`: the gateway accepted an order and delivers its values to its EMT. [Schema v1](../../contracts/events/v1/de.imsys.gateway.delivery.accepted.json) · [example](../../contracts/events/v1/examples/de.imsys.gateway.delivery.accepted.json)
 - `de.imsys.gateway.delivery.failed`: the gateway refused an order, with its `reason` (`meter-unavailable` or `refused`) and WAN-API `refusal` code. [Schema v1](../../contracts/events/v1/de.imsys.gateway.delivery.failed.json) · [example](../../contracts/events/v1/examples/de.imsys.gateway.delivery.failed.json)
 - `de.imsys.gateway.delivery.superseded`: a pending order was replaced by a successor. [Schema v1](../../contracts/events/v1/de.imsys.gateway.delivery.superseded.json) · [example](../../contracts/events/v1/examples/de.imsys.gateway.delivery.superseded.json)
-- `de.imsys.gateway.state.changed`: a state read completed, or the inventory changed the gateway. `data` is the gateway's whole state (revision, last contact, firmware, clock, security module, visible meters), so a consumer replaces its copy and needs no earlier event. [Schema v1](../../contracts/events/v1/de.imsys.gateway.state.changed.json) · [example](../../contracts/events/v1/examples/de.imsys.gateway.state.changed.json)
+- `de.imsys.gateway.state.changed`: a state read completed, or the inventory changed the gateway. `data` is the gateway's whole state (revision, TR edition, certificate end date, last contact, firmware, clock, security module, visible meters), so a consumer replaces its copy and needs no earlier event. [Schema v1](../../contracts/events/v1/de.imsys.gateway.state.changed.json) · [example](../../contracts/events/v1/examples/de.imsys.gateway.state.changed.json)
 - `de.imsys.gateway.alarm.raised`: a gateway's clock is invalid, or its log holds an event code the operator watches. [Schema v1](../../contracts/events/v1/de.imsys.gateway.alarm.raised.json) · [example](../../contracts/events/v1/examples/de.imsys.gateway.alarm.raised.json)
 - `de.imsys.metering-point.erased`: the desk erased a household. Contract `erasure@1` (`urn:open-utility-stack:erasure:1`) · [example](../../contracts/events/v1/examples/de.imsys.metering-point.erased.json)
 - `de.imsys.erasure.confirmed`: the desk answered another platform's erasure. Contract `erasure@1` confirmation (`urn:open-utility-stack:erasure:1:confirmation`) · [example](../../contracts/events/v1/examples/de.imsys.erasure.confirmed.json)

@@ -9,7 +9,9 @@
     "gateway",
     "identification",
     "revision",
-    "active"
+    "active",
+    "tr_edition",
+    "certificate_expires"
   ],
   "properties": {
     "gateway": {
@@ -30,6 +32,20 @@
     "active": {
       "description": "False once the gateway is retired.",
       "type": "boolean"
+    },
+    "tr_edition": {
+      "description": "The TR-03109-1 edition the gateway is certified for. It takes orders from 2.0 on.",
+      "type": "string",
+      "enum": [
+        "1.1",
+        "2.0"
+      ]
+    },
+    "certificate_expires": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "When the gateway's pinned TLS certificate expires. It cannot connect afterwards."
     },
     "last_contact": {
       "type": "string",

@@ -6,6 +6,37 @@ use smgw_wan::parse_recipient;
 use sqlx::{Connection, PgConnection, Postgres, QueryBuilder, Row, postgres::PgRow};
 use std::{collections::BTreeMap, net::SocketAddr};
 
+/// The TR-03109-1 edition a gateway is certified for. It decides what the
+/// gateway understands, and nothing it answers over the WAN reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Edition {
+    #[serde(rename = "1.1")]
+    V1_1,
+    /// The first edition with the WAN-API, which every order uses.
+    #[serde(rename = "2.0")]
+    V2_0,
+}
+
+impl Edition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V1_1 => "1.1",
+            Self::V2_0 => "2.0",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self> {
+        match text {
+            "1.1" => Ok(Self::V1_1),
+            "2.0" => Ok(Self::V2_0),
+            _ => Err("invalid persisted TR edition".into()),
+        }
+    }
+}
+
+/// Why a gateway below edition 2.0 takes no order.
+const NO_WAN_API: &str = "this gateway runs TR-03109-1 v1.1, which has no WAN-API; commission it as 2.0 after its update, then order";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
@@ -13,7 +44,10 @@ pub struct Route {
     pub bundle: String,
     pub callback: SocketAddr,
     pub wakeup: SocketAddr,
+    pub tr_edition: Edition,
     pub pin: String,
+    /// When the pinned certificate expires, RFC 3339 in UTC.
+    pub certificate_expires: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,6 +114,8 @@ pub struct GatewaySummary {
     pub name: String,
     pub revision: i64,
     pub active: bool,
+    pub tr_edition: String,
+    pub certificate_expires: String,
     pub last_contact: Option<String>,
     /// What the gateway last said; `None` before its first state read.
     pub clock_synchronized: Option<bool>,
@@ -95,6 +131,8 @@ pub struct HealthFilter {
     pub unsynchronized: bool,
     pub firmware: Option<String>,
     pub open_alarm: bool,
+    /// Certificate expires before this Unix time.
+    pub certificate_before: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -109,6 +147,8 @@ pub struct HistoryEntry {
     pub active: bool,
     pub name: String,
     pub pin: String,
+    pub tr_edition: String,
+    pub certificate_expires: String,
     pub actor: String,
     pub reason: String,
     pub receipt: String,
@@ -131,9 +171,27 @@ fn revision(row: &PgRow) -> Result<Revision> {
             bundle: row.try_get("bundle")?,
             callback: row.try_get::<&str, _>("callback")?.parse()?,
             wakeup: row.try_get::<&str, _>("wakeup")?.parse()?,
+            tr_edition: Edition::parse(row.try_get("tr_edition")?)?,
             pin: row.try_get("pin")?,
+            certificate_expires: row.try_get("certificate_expires")?,
         },
     })
+}
+
+/// Refuse a gateway whose current active revision has no WAN-API.
+pub(super) async fn require_wan_api(db: &mut PgConnection, gateway: i64) -> Result<()> {
+    let without: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM gwad.gateways g JOIN gwad.gateway_revisions r
+             ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
+         WHERE g.id=$1 AND r.active AND r.tr_edition<>'2.0')",
+    )
+    .bind(gateway)
+    .fetch_one(db)
+    .await?;
+    if without {
+        return Err(NO_WAN_API.into());
+    }
+    Ok(())
 }
 
 async fn receipt(db: &mut PgConnection, key: &str) -> Result<Option<Receipt>> {
@@ -176,7 +234,8 @@ fn ordered(intents: &[Intent]) -> Result<BTreeMap<[u8; 9], &Intent>> {
 
 async fn preview(db: &mut PgConnection, entries: &BTreeMap<[u8; 9], &Intent>) -> Result<Preview> {
     let ids: Vec<_> = entries.keys().map(|b| b.to_vec()).collect();
-    let rows = sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex, r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin,
+    let rows = sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex, r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin,r.tr_edition,
+        to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires,
         (SELECT COUNT(*) FROM gwad.jobs j WHERE j.gateway_id=g.id AND j.revision=g.current_revision AND j.state='pending') AS pending
         FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
         WHERE g.recipient=ANY($1)").bind(&ids).fetch_all(db).await?;
@@ -271,7 +330,8 @@ impl Store {
     }
 
     pub async fn current_route(&mut self, recipient: [u8; 9]) -> Result<Option<Revision>> {
-        sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex,r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin
+        sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex,r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin,r.tr_edition,
+            to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires
             FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
             WHERE g.recipient=$1 AND ($2::bytea IS NULL OR EXISTS(SELECT FROM gwad.visible_recipients a WHERE a.digest=$2 AND a.recipient=g.recipient))")
             .bind(recipient.as_slice()).bind(self.credential.as_deref()).fetch_optional(&mut self.db).await?
@@ -290,7 +350,8 @@ impl Store {
         }
         let prefix = search.trim().to_lowercase();
         let exact = parse_recipient(&prefix).ok();
-        let mut q=QueryBuilder::<Postgres>::new("SELECT encode(g.recipient,'hex') AS recipient_hex,r.name,r.revision,r.active,
+        let mut q=QueryBuilder::<Postgres>::new("SELECT encode(g.recipient,'hex') AS recipient_hex,r.name,r.revision,r.active,r.tr_edition,
+            to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires,
             to_char(g.last_contact AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_contact,
             (s.state->'clock'->>'synchronized')::boolean AS clock_synchronized,s.state->>'firmware' AS firmware,
             (SELECT count(*) FROM gwad.alarms a WHERE a.gateway_id=g.id AND a.acknowledged_at IS NULL) AS open_alarms
@@ -319,6 +380,11 @@ impl Store {
         }
         if let Some(firmware) = &health.firmware {
             q.push(" AND s.state->>'firmware'=").push_bind(firmware);
+        }
+        if let Some(before) = health.certificate_before {
+            q.push(" AND r.certificate_expires<to_timestamp(")
+                .push_bind(before)
+                .push(")");
         }
         if health.open_alarm {
             q.push(" AND EXISTS(SELECT FROM gwad.alarms a WHERE a.gateway_id=g.id AND a.acknowledged_at IS NULL)");
@@ -371,6 +437,8 @@ impl Store {
                     name: r.try_get("name")?,
                     revision: r.try_get("revision")?,
                     active: r.try_get("active")?,
+                    tr_edition: r.try_get("tr_edition")?,
+                    certificate_expires: r.try_get("certificate_expires")?,
                     last_contact: r.try_get("last_contact")?,
                     clock_synchronized: r.try_get("clock_synchronized")?,
                     firmware: r.try_get("firmware")?,
@@ -393,7 +461,8 @@ impl Store {
         recipient: [u8; 9],
         before: Option<i64>,
     ) -> Result<HistoryPage> {
-        let rows=sqlx::query("SELECT r.revision,r.active,r.name,encode(r.peer_pin,'hex') AS pin,c.actor,c.reason,c.request_id,
+        let rows=sqlx::query("SELECT r.revision,r.active,r.name,encode(r.peer_pin,'hex') AS pin,r.tr_edition,
+            to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires,c.actor,c.reason,c.request_id,
             to_char(c.applied_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS at
             FROM gwad.gateways g JOIN gwad.gateway_revisions r ON r.gateway_id=g.id
             JOIN gwad.inventory_receipts c ON c.request_id=r.request_id WHERE g.recipient=$1
@@ -411,6 +480,8 @@ impl Store {
                     active: r.try_get("active")?,
                     name: r.try_get("name")?,
                     pin: r.try_get("pin")?,
+                    tr_edition: r.try_get("tr_edition")?,
+                    certificate_expires: r.try_get("certificate_expires")?,
                     actor: r.try_get("actor")?,
                     reason: r.try_get("reason")?,
                     receipt: r.try_get("request_id")?,
@@ -486,13 +557,14 @@ async fn apply(
         let r = &change.after;
         let id = parse_recipient(&r.recipient)?;
         sqlx::query("WITH added AS (
-            INSERT INTO gwad.gateway_revisions(gateway_id,revision,active,name,bundle,callback,wakeup,peer_pin,request_id)
-            SELECT g.id,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$9 FROM gwad.gateways g WHERE g.recipient=$1
+            INSERT INTO gwad.gateway_revisions(gateway_id,revision,active,name,bundle,callback,wakeup,peer_pin,tr_edition,certificate_expires,request_id)
+            SELECT g.id,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$11,$12::text::timestamptz,$9 FROM gwad.gateways g WHERE g.recipient=$1
             RETURNING gateway_id,revision)
             UPDATE gwad.gateways g SET current_revision=added.revision,name_key=$10 FROM added WHERE g.id=added.gateway_id")
             .bind(id.as_slice()).bind(r.revision).bind(r.active).bind(&r.route.name).bind(&r.route.bundle)
             .bind(r.route.callback.to_string()).bind(r.route.wakeup.to_string()).bind(&r.route.pin).bind(key)
-            .bind(r.route.name.trim().to_lowercase()).execute(&mut *tx).await?;
+            .bind(r.route.name.trim().to_lowercase()).bind(r.route.tr_edition.as_str())
+            .bind(&r.route.certificate_expires).execute(&mut *tx).await?;
         changed.push(id.to_vec());
     }
     let changed: Vec<i64> = sqlx::query_scalar(
@@ -527,7 +599,9 @@ mod tests {
                 bundle: "fixture".into(),
                 wakeup: "127.0.0.1:41001".parse().unwrap(),
                 callback: "127.0.0.1:41002".parse().unwrap(),
+                tr_edition: Edition::V2_0,
                 pin: "ab".repeat(32),
+                certificate_expires: "2028-12-11T00:00:00Z".into(),
             }),
         }
     }
@@ -649,6 +723,29 @@ mod tests {
             applied
         );
         assert_eq!(a.inventory_history(id, None).await?.revisions.len(), 2);
+
+        // SR-002: an edition the reviewer did not see voids the review.
+        let seen = a.preview_inventory(std::slice::from_ref(&one)).await?;
+        let mut other = one.clone();
+        other.route.as_mut().unwrap().tr_edition = Edition::V1_1;
+        let key = format!("{request}-edition");
+        assert!(
+            a.apply_inventory(std::slice::from_ref(&other), &seen, &key, "edition")
+                .await
+                .is_err()
+        );
+        assert!(a.inventory_receipt(&key).await?.is_none());
+
+        // The end date is exclusive, as `certificate_before` says.
+        let end = 1_860_105_600;
+        for (before, found) in [(end, 0), (end + 1, 1)] {
+            let health = HealthFilter {
+                certificate_before: Some(before),
+                ..HealthFilter::default()
+            };
+            let page = a.gateways(&two.recipient, None, &health, None).await?;
+            assert_eq!(page.gateways.len(), found);
+        }
 
         // A stale row invalidates a multi-recipient batch, including a previously unknown ID.
         let new = intent(start + 2, &format!("{prefix} New"));

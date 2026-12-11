@@ -267,6 +267,19 @@ async function verify(browser) {
     await viewer.page.getByRole("link", { name: /New order/ }).count(),
     0,
   );
+  // A filtered link opens its view after sign-in (042 US5).
+  const filtered = "#routes?health=certificate&status=active";
+  const linked = await openLogin(browser, "viewer", filtered);
+  await linked.page
+    .getByRole("heading", { name: "Gateway directory", exact: true })
+    .waitFor();
+  assert.equal(new URL(linked.page.url()).hash, filtered);
+  await linked.page.getByRole("link", { name: "South gateway" }).waitFor();
+  assert.equal(
+    await linked.page.getByLabel("Needs attention").inputValue(),
+    "certificate",
+  );
+  await linked.ctx.close();
   const empty = await login(browser, "empty");
   assert.equal(
     (await request("GET", "/api/v1/gateways/" + north, empty.cookie)).status,

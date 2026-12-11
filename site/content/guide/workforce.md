@@ -1,5 +1,5 @@
 +++
-title = "Workforce sign-in"
+title = "Workforce sign-in with OpenID Connect"
 description = "Connect the gwad desk to your OpenID Connect provider, grant employees viewer or dispatcher roles per gateway, and verify offboarding."
 weight = 10
 +++

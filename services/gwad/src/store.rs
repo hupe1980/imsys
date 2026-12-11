@@ -290,7 +290,7 @@ impl Store {
              SELECT $1,$1,(SELECT metering_point FROM gwad.installations i WHERE i.gateway_id=g.id),
                     g.id,r.revision,r.peer_pin,$7,$4,$5,$6 FROM gwad.gateways g
              JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
-             WHERE g.id=$2 AND r.active AND ($3::bigint IS NULL OR r.revision=$3)
+             WHERE g.id=$2 AND r.active AND r.tr_edition='2.0' AND ($3::bigint IS NULL OR r.revision=$3)
              ON CONFLICT (created_by,request_key) DO NOTHING",
         )
         .bind(key)
@@ -302,7 +302,7 @@ impl Store {
         .bind(kind.as_str())
         .execute(&mut *tx)
         .await?;
-        let id = matching_submission(
+        let Some(id) = matching_submission(
             &mut tx,
             &self.actor,
             key,
@@ -312,7 +312,10 @@ impl Store {
             window,
         )
         .await?
-        .ok_or("recipient retired or revision changed; review the current target")?;
+        else {
+            inventory::require_wan_api(&mut tx, gateway_id).await?;
+            return Err("recipient retired or revision changed; review the current target".into());
+        };
         tx.commit().await?;
         self.get(id).await
     }
