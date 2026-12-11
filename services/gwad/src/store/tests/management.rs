@@ -7,11 +7,13 @@ use crate::{
     },
     store::{
         access::Operator,
+        dispatch::Candidate,
         inventory::HealthFilter,
         management::{
             Outcome,
             tests::{log_read, record_log, state_read},
         },
+        receipts::Admission,
     },
 };
 use serde_json::{Value, json};
@@ -256,6 +258,41 @@ async fn management_contract() -> Result<()> {
         Some(format!("{key}-ours").as_str())
     );
 
+    // SR-001, SR-002: an answer the desk cannot use stops the receipt and stores nothing.
+    let before = admin.gateway_state(a.recipient).await?.unwrap().state;
+    let mut desk = Store::connect(url).await?;
+    let job = desk
+        .submit(
+            &format!("{key}-bad"),
+            a.recipient,
+            Some(1),
+            Kind::State,
+            None,
+        )
+        .await?;
+    assert!(matches!(
+        ours.accept_dispatch(job.id, 0, &["127.0.0.1:7100".into()])
+            .await?,
+        Admission::Accepted(_)
+    ));
+    let candidate = Candidate {
+        job: job.id,
+        number: 1,
+        gateway: a.id,
+        due: String::new(),
+    };
+    assert!(desk.lock_candidate(&candidate).await?);
+    let mut worker = desk.receipt_worker(&candidate);
+    assert_eq!(worker.claim(true, 104).await?, Some(104));
+    worker.failed_attempt(true).await?;
+    drop(worker);
+    let receipt = ours.receipt(job.id, 1).await?.unwrap();
+    assert_eq!(receipt.state, "stopped");
+    assert_eq!(receipt.reason.as_deref(), Some("invalid_answer"));
+    assert_eq!(admin.get(job.id).await?.state, State::Pending);
+    let after = admin.gateway_state(a.recipient).await?.unwrap().state;
+    assert_eq!(after, before);
+
     // US4: the directory narrows to what needs attention.
     let found = async |desk: &mut Store, health: HealthFilter| -> Result<Vec<String>> {
         let page = desk.gateways("", None, &health, None).await?;
@@ -301,7 +338,7 @@ async fn management_contract() -> Result<()> {
     // SR-006: erasing one household clears what its gateway said about it and
     // nothing of the other's. A read in flight stores nothing.
     let (in_flight, mut worker) =
-        order(url, &format!("{key}-flight"), &a, Kind::State, 104).await?;
+        order(url, &format!("{key}-flight"), &a, Kind::State, 105).await?;
     admin
         .erase(
             Reference {
