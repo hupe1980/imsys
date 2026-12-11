@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE: ghcr.io/hupe1980/imsys-gwad
+
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -67,18 +70,16 @@ jobs:
             cargo publish --locked --registry crates-io "${packages[@]}"
           fi
 
+  # Pushed by digest only: the tags move once every attestation exists.
   image:
     needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
-    env:
-      IMAGE: ghcr.io/hupe1980/imsys-gwad
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,8 +100,7 @@ jobs:
         with:
           context: .
           file: deploy/Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
           provenance: mode=max
@@ -125,26 +125,84 @@ jobs:
           name: sbom
           path: imsys-gwad.*.json
           if-no-files-found: error
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+
+  # One job per attestation: re-running a failed one keeps the image and the others.
+  attest:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: provenance
+            sbom: ""
+          - name: SPDX
+            sbom: imsys-gwad.spdx.json
+          - name: CycloneDX
+            sbom: imsys-gwad.cdx.json
+    name: attest (${{ matrix.name }})
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
-      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+          name: sbom
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # The public transparency log fails now and then, so try three times.
+      # Without an SBOM the action attests the build provenance.
+      - id: first
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with: &subject
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          sbom-path: imsys-gwad.spdx.json
+          subject-digest: ${{ needs.image.outputs.digest }}
+          sbom-path: ${{ matrix.sbom }}
           push-to-registry: true
-      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+      - if: steps.first.outcome == 'failure'
+        run: sleep 60
+      - id: second
+        if: steps.first.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with: *subject
+      - if: steps.second.outcome == 'failure'
+        run: sleep 300
+      - if: steps.second.outcome == 'failure'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with: *subject
+
+  tag-image:
+    needs: [image, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.build.outputs.digest }}
-          sbom-path: imsys-gwad.cdx.json
-          push-to-registry: true
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Point the release tags at the attested digest
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+          TAGS: ${{ needs.image.outputs.tags }}
+        run: |
+          mapfile -t tags <<< "$TAGS"
+          docker buildx imagetools create "${tags[@]/#/--tag=}" "$IMAGE@$DIGEST"
+          for tag in "${tags[@]}"; do
+            test "$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')" = "$DIGEST"
+          done
 
   github-release:
-    needs: [publish, image]
+    needs: [publish, image, tag-image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
