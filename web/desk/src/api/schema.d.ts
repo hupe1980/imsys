@@ -10,15 +10,35 @@ export interface paths {
         };
         /**
          * List orders in the employee's assignments, newest first
-         * @description Orders the caller may see, newest first, 50 per page. Filter by `kind`, by `state`, by the latest receipt's `dispatch_state`, or by gateway `recipient`. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts.
+         * @description Orders the caller may see, newest first, 50 per page. Filter by `kind`, by `state`, by the latest receipt's `dispatch_state`, by gateway `recipient`, or by `search` for a client reference or metering point. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts.
          */
         get: operations["listOrders"];
         put?: never;
         /**
-         * Order a commissioned gateway to deliver or to report its state
-         * @description Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. A gateway below TR-03109-1 v2.0 has no WAN-API and takes no order (`409`). The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.
+         * Order a commissioned gateway to deliver, to report its state or to limit its device
+         * @description Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. A gateway below TR-03109-1 v2.0 has no WAN-API and takes no order (`409`). A `limit` order needs a recorded control path at the site (`409`). The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; its `limit` order is dispatched at once, every other dispatch stays with people. After `429` or `503` repeat a limit with the same reference: the stored order is then dispatched.
          */
         post: operations["submitOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count what waits for a person in the employee's assignments
+         * @description How many orders wait for dispatch, stopped or failed, how many power limits hold, and how many gateways have an alarm, an invalid clock, no contact or an expiring certificate. Call `list_orders` or `list_gateways` with the filters each count names.
+         */
+        get: operations["getQueues"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -111,7 +131,7 @@ export interface paths {
         };
         /**
          * Search the gateways in the employee's assignments
-         * @description Gateways the caller may see, ordered by name, 50 per page, with their TR edition, certificate end date, last contact, clock, firmware and open alarms. `search` matches the start of a name or an exact recipient; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported.
+         * @description Gateways the caller may see, ordered by name, 50 per page, with their TR edition, certificate end date, last contact, clock, firmware and open alarms. `search` matches the start of a name, or exactly a recipient, metering point or controllable unit; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported.
          */
         get: operations["listGateways"];
         put?: never;
@@ -286,6 +306,8 @@ export interface components {
              * @description Start of the first quarter-hour, in Unix seconds. Required for `historic` and `on_demand`, refused for the other kinds.
              */
             window_start?: number;
+            /** @description Required for `limit`, refused for the other kinds. */
+            limit?: components["schemas"]["NewLimit"];
         };
         DispatchDecision: {
             /**
@@ -300,14 +322,14 @@ export interface components {
             revision: number;
         };
         /**
-         * @description Deliveries to the EMT: `historic` exports three quarter-hours from the profile history (FA.DoReqExportHistoricMeterReadings), `on_demand` sends the current reading (FA.DoOnDemandDelivery). Reads by the administrator: `state` (device, clock, security module, firmware update, visible meters), `system_log` and `calibration_log` (entries newer than the desk holds). No kind reads the consumer log or a meter value.
+         * @description Deliveries to the EMT: `historic` exports three quarter-hours from the profile history (FA.DoReqExportHistoricMeterReadings), `on_demand` sends the current reading (FA.DoOnDemandDelivery). Reads by the administrator: `state` (device, clock, security module, firmware update, visible meters), `system_log` and `calibration_log` (entries newer than the desk holds). No kind reads the consumer log or a meter value. `limit` caps or lifts the power of the device behind the gateway (§ 14a EnWG, § 9 EEG) and completes only when the gateway's system log shows that the device confirmed it.
          * @enum {string}
          */
-        OrderKind: "historic" | "on_demand" | "state" | "system_log" | "calibration_log";
+        OrderKind: "historic" | "on_demand" | "state" | "system_log" | "calibration_log" | "limit";
         Order: {
             id: string;
             /**
-             * @description `accepted`: the gateway took a delivery and sends to its EMT. `completed`: the desk holds what it read. `failed`: the gateway refused; `failure` and `refusal` say why.
+             * @description `accepted`: the gateway took a delivery and sends to its EMT. `completed`: the desk holds what it read, or the device confirmed the limit. `failed`: `failure` says why, `refusal` what the gateway answered.
              * @enum {string}
              */
             state: "pending" | "accepted" | "completed" | "failed" | "superseded";
@@ -341,12 +363,19 @@ export interface components {
             reason?: string;
             kind: components["schemas"]["OrderKind"];
             /**
-             * @description With state `failed`: `meter_unavailable` when the gateway could not read its meter, otherwise `refused`.
+             * @description With state `failed`. A delivery or read: `meter_unavailable` when the gateway could not read its meter, otherwise `refused`. A limit: the gateway or the device refused it, the device did not answer, or the dispatch ended without evidence that the limit reached the device (`undelivered`).
              * @enum {string}
              */
-            failure?: "meter_unavailable" | "refused";
-            /** @description With state `failed`: the gateway's cor:error as VENDOR.EVENT.SUB, for example FNN.16004.1. */
-            refusal?: string;
+            failure?: "meter_unavailable" | "refused" | "gateway_refused" | "device_refused" | "unanswered" | "undelivered";
+            /** @description With state `failed`: the gateway's cor:error as VENDOR.EVENT.SUB, for example FNN.16004.1. Null for an undelivered limit. */
+            refusal?: string | null;
+            /** @description With kind `limit`. */
+            limit: components["schemas"]["Limit"] | null;
+            /**
+             * Format: int64
+             * @description When the order was placed, in Unix seconds.
+             */
+            created_at: number;
         } & {
             [key: string]: unknown;
         };
@@ -390,6 +419,19 @@ export interface components {
                 number: number;
                 state: string;
             } | null;
+            /** @description With kind `limit`. */
+            limit: {
+                /** @enum {string} */
+                direction: "consumption" | "production";
+                /** Format: int64 */
+                max_power_watts: number | null;
+                test: boolean;
+            } | null;
+            /**
+             * Format: int64
+             * @description When the order was placed, in Unix seconds.
+             */
+            created_at: number;
         };
         OrderPage: {
             orders: components["schemas"]["OrderSummary"][];
@@ -410,7 +452,7 @@ export interface components {
             /** Format: int64 */
             expires_at: number;
             next_eligible_at: number | null;
-            /** @description Why a receipt stopped: `target_changed`, `authority_changed`, `expired`, `invalid_answer` (a read the desk could not accept; it stored nothing), … */
+            /** @description Why a receipt stopped: `target_changed`, `authority_changed`, `expired`, `overtaken` (a later limit was sent, or the household was erased), `invalid_answer` (an answer the desk could not accept; it stored nothing), … */
             reason: string | null;
             /** Format: uri-reference */
             monitor: string;
@@ -443,6 +485,8 @@ export interface components {
             clock_synchronized: boolean | null;
             firmware: string | null;
             open_alarms: number;
+            /** @description The gateway's BSI certificate ID for TR-03109-1, when the manifest names it. */
+            tr_certificate: string | null;
         };
         GatewayPage: {
             gateways: components["schemas"]["GatewaySummary"][];
@@ -488,19 +532,35 @@ export interface components {
                     /** @description The commissioning request ID. */
                     receipt: string;
                     at: string;
+                    /** @description The gateway's BSI certificate ID for TR-03109-1, when the manifest names it. */
+                    tr_certificate: string | null;
                 }[];
                 next: number | null;
             };
             installation: {
                 metering_point: string;
                 units: string[];
+                /**
+                 * @description `box`: a certified control box. `direct`: the gateway drives the device itself. Null: nothing at this site can be limited.
+                 * @enum {string|null}
+                 */
+                control_path: "box" | "direct" | null;
+                /** @description The control box switches by relay contacts and takes no exact power. */
+                relay_contacts: boolean;
+                /**
+                 * Format: date
+                 * @description The day the plant operator declared zero feed-in; such a site needs no control box (§ 29(5) MsbG).
+                 */
+                zero_feed_in_since: string | null;
             } | null;
+            /** @description The gateway's BSI certificate ID for TR-03109-1, when the manifest names it. */
+            tr_certificate: string | null;
         };
         Session: {
             employee: string;
             employee_id: string;
             /**
-             * @description `service_account` for a platform account: it reads, and with `writable` places orders, but never dispatches or supersedes.
+             * @description `service_account` for a platform account: it reads, and with `writable` places orders. Of these only `limit` orders are dispatched, at once; it never supersedes.
              * @enum {unknown}
              */
             authtype: "user" | "service_account";
@@ -626,6 +686,122 @@ export interface components {
             /** @description Pass as `cursor` next time. Null only when there has been no event yet. */
             next_cursor: string | null;
         };
+        /** @description A cap for a time, or with neither power nor duration the lift of the cap in that direction. */
+        NewLimit: {
+            /**
+             * @description `consumption` limits what the device draws (§ 14a EnWG), `production` what it feeds in (§ 9 EEG).
+             * @enum {string}
+             */
+            direction: "consumption" | "production";
+            /** Format: int64 */
+            max_power_watts?: number;
+            /**
+             * Format: int64
+             * @description From the device's confirmation; the limit then ends by itself.
+             */
+            duration_seconds?: number;
+            /**
+             * @description Tests the control path. The dated result is `de.imsys.gateway.control-path.tested`.
+             * @default false
+             */
+            test: boolean;
+        };
+        /** @description A limit and its evidence from the gateway's system log. Times are Unix seconds by the gateway's clock. */
+        Limit: {
+            /** @enum {string} */
+            direction: "consumption" | "production";
+            /**
+             * Format: int64
+             * @description Null when the order lifts the cap.
+             */
+            max_power_watts: number | null;
+            /** Format: int64 */
+            duration_seconds: number | null;
+            test: boolean;
+            /**
+             * @description `box`: a certified control box. `direct`: the gateway drives the device itself.
+             * @enum {string}
+             */
+            control_path: "box" | "direct";
+            /**
+             * Format: int64
+             * @description When the gateway passed the limit to the device (log event BSI.12020).
+             */
+            sent_at: number | null;
+            /**
+             * Format: int64
+             * @description The log entry's `sequence`.
+             */
+            sent_sequence: number | null;
+            /**
+             * Format: int64
+             * @description When the device confirmed or refused (BSI.12021).
+             */
+            answered_at: number | null;
+            /**
+             * Format: int64
+             * @description The log entry's `sequence`.
+             */
+            answered_sequence: number | null;
+            /**
+             * Format: int64
+             * @description When a confirmed cap runs out.
+             */
+            ends_at: number | null;
+            /**
+             * Format: int64
+             * @description When it ended; null while it holds.
+             */
+            ended_at: number | null;
+            /**
+             * @description `expired` is computed from the duration: the gateway logs no expiry.
+             * @enum {string|null}
+             */
+            end_reason: "expired" | "replaced" | "lifted" | null;
+        };
+        /** @description What waits for a person, each up to 1000; 1000 means at least that many. Each count is the length of the list its filters give. */
+        Queues: {
+            /**
+             * Format: int64
+             * @description Orders nobody has dispatched: `state=pending`, `dispatch_state=none`.
+             */
+            to_dispatch: number;
+            /**
+             * Format: int64
+             * @description Orders whose dispatch stopped: `state=pending`, `dispatch_state=stopped`.
+             */
+            stopped: number;
+            /**
+             * Format: int64
+             * @description Orders that failed in the last 24 hours: `state=failed`, `settled_after`.
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Power limits that hold now: `in_force=true`.
+             */
+            in_force: number;
+            /**
+             * Format: int64
+             * @description Gateways with an open alarm: `alarm=open`.
+             */
+            alarm: number;
+            /**
+             * Format: int64
+             * @description Gateways with an invalid clock: `clock=unsynchronized`.
+             */
+            clock: number;
+            /**
+             * Format: int64
+             * @description Active gateways without contact for 24 hours: `contact_before`.
+             */
+            silent: number;
+            /**
+             * Format: int64
+             * @description Active gateways whose certificate ends within 90 days: `certificate_before`.
+             */
+            certificate: number;
+        };
     };
     responses: {
         /** @description A malformed parameter or body */
@@ -675,7 +851,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The database is unavailable or the order is busy; repeat after `Retry-After` */
+        /** @description The database is unavailable, the order is busy or a limit cannot be sent yet; repeat after `Retry-After` */
         Unavailable: {
             headers: {
                 [name: string]: unknown;
@@ -721,11 +897,17 @@ export interface operations {
             query?: {
                 kind?: components["schemas"]["OrderKind"];
                 state?: "pending" | "accepted" | "completed" | "failed" | "superseded";
-                /** @description The latest receipt's state. */
-                dispatch_state?: "queued" | "running" | "retry_wait" | "completed" | "stopped" | "closed";
+                /** @description The latest receipt's state; `none` finds orders nobody has dispatched. */
+                dispatch_state?: "none" | "queued" | "running" | "retry_wait" | "completed" | "stopped" | "closed";
                 recipient?: string;
                 /** @description With `recipient`: only orders bound to this certificate fingerprint. */
                 pin?: string;
+                /** @description Exactly this client reference or metering point. */
+                search?: string;
+                /** @description Only orders that stopped being pending at or after this instant. */
+                settled_after?: string;
+                /** @description With `true`: only confirmed power limits that still hold. */
+                in_force?: boolean;
                 /** @description Cursor from `next`. */
                 before?: number;
                 /** @description Cursor from `previous`. Not together with `before`. */
@@ -795,7 +977,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description The gateway's revision changed it was retired or it has no WAN-API, or an identical request is still being processed (with `Retry-After`) */
+            /** @description The gateway's revision changed, it was retired, it has no WAN-API or its site no control path, or an identical request is still being processed (with `Retry-After`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -805,7 +987,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["TooLarge"];
-            /** @description This `client_reference` already names an order of another gateway, revision, kind or window */
+            /** @description This `client_reference` already names an order of another gateway, revision, kind, window or limit */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -814,6 +996,30 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            429: components["responses"]["Busy"];
+            503: components["responses"]["Unavailable"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    getQueues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Queues"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
             429: components["responses"]["Busy"];
             503: components["responses"]["Unavailable"];
             504: components["responses"]["Timeout"];
@@ -984,7 +1190,7 @@ export interface operations {
     listGateways: {
         parameters: {
             query?: {
-                /** @description A gateway name or recipient. */
+                /** @description The start of a gateway name, or exactly a recipient, metering point or controllable unit. */
                 search?: string;
                 status?: "active" | "retired";
                 /** @description Only gateways that last answered an order before this instant, or never. */

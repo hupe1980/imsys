@@ -1,56 +1,55 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { api, data, type Schemas } from "../api/client";
-import { EXPIRY_DAYS, expiresSoon, instant } from "../format";
+import { EXPIRY_DAYS, expiresSoon, instant, utcDay } from "../format";
+import { LOOK_AGAIN } from "../queues";
 import { go, link } from "../route";
 import { useUser } from "../session";
 import {
   ActionLink,
-  Actions,
-  Back,
   Button,
   Choice,
+  Disclosure,
   Facts,
   Field,
   Hex,
+  ListPane,
+  Loading,
   Note,
+  Onward,
+  Pages,
   Panel,
-  Pill,
+  State,
   Table,
+  Tag,
+  Time,
   Title,
 } from "../ui";
+import { t } from "../words";
 import { GatewayState } from "./GatewayState";
-import { Loading, Unavailable } from "./Unavailable";
+import { Unavailable } from "./Unavailable";
 
-const state = (active: boolean) => <Pill state={active ? "active" : "retired"} />;
+const standing = (active: boolean) => <State state={active ? "active" : "retired"} />;
 
 /** Says so when the gateway's certificate ends soon, or has ended. */
 function Expiry({ end }: { end: string }) {
   const days = expiresSoon(end);
   if (days === null) return null;
-  if (days < 0) return <Pill state="expired" />;
-  const left = days === 0 ? "today" : days === 1 ? "in 1 day" : `in ${days} days`;
-  return <Pill state="expiring" label={`Certificate expires ${left}`} />;
+  return days < 0 ? <State state="expired" /> : <Tag tone="soon">{t.gateways.expires(days)}</Tag>;
 }
 
 /** Orders travel over the WAN-API, which starts with TR-03109-1 v2.0. */
 export const takesOrders = (gateway: Pick<Schemas["Gateway"], "active" | "tr_edition">) =>
   gateway.active && gateway.tr_edition === "2.0";
 
-function Health({ gateway }: { gateway: Schemas["GatewaySummary"] }) {
+export function Health({ gateway }: { gateway: Schemas["GatewaySummary"] }) {
   const clock = gateway.clock_synchronized;
   return (
     <span className="flex flex-wrap gap-1.5">
-      {gateway.open_alarms ? <Pill state="alarm" /> : null}
-      {clock === null ? (
-        <span className="text-muted">Not read</span>
-      ) : clock ? (
-        gateway.open_alarms ? null : (
-          <Pill state="synchronized" />
-        )
-      ) : (
-        <Pill state="unsynchronized" />
-      )}
+      {gateway.open_alarms ? <State state="alarm" /> : null}
+      {clock === null ? <Tag>{t.gateways.notRead}</Tag> : null}
+      {clock === true && !gateway.open_alarms ? <State state="synchronized" /> : null}
+      {clock === false ? <State state="unsynchronized" /> : null}
       {gateway.active ? <Expiry end={gateway.certificate_expires} /> : null}
     </span>
   );
@@ -59,30 +58,58 @@ function Health({ gateway }: { gateway: Schemas["GatewaySummary"] }) {
 const fromNow = (days: number) =>
   `${new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 19)}Z`;
 
-/** What needs attention, by name and as the API's filters. */
-export const healthFilters: Record<string, [string, () => Record<string, string>]> = {
-  alarm: ["Open alarm", () => ({ alarm: "open" })],
-  clock: ["Clock not synchronized", () => ({ clock: "unsynchronized" })],
-  silent: ["No contact for 24 hours", () => ({ status: "active", contact_before: fromNow(-1) })],
-  certificate: [
-    "Certificate expiring",
-    () => ({ status: "active", certificate_before: fromNow(EXPIRY_DAYS) }),
-  ],
+/** What needs attention, as the API's filters. */
+export const healthFilters: Record<keyof typeof t.gateways.health, () => Record<string, string>> = {
+  alarm: () => ({ alarm: "open" }),
+  clock: () => ({ clock: "unsynchronized" }),
+  silent: () => ({ status: "active", contact_before: fromNow(-1) }),
+  certificate: () => ({ status: "active", certificate_before: fromNow(EXPIRY_DAYS) }),
 };
 
-export function Gateways({ query }: { query: URLSearchParams }) {
-  const health = query.get("health") ?? "";
-  const page = useQuery({
+function useGateways(query: URLSearchParams) {
+  return useQuery({
     queryKey: ["gateways", query.toString()],
     queryFn: () => {
-      const { health: _, ...filters } = Object.fromEntries(query);
-      return data(
-        api.GET("/gateways", {
-          params: { query: { ...healthFilters[health]?.[1](), ...filters } },
-        }),
-      );
+      const { health = "", ...filters } = Object.fromEntries(query);
+      const attention = healthFilters[health as keyof typeof healthFilters]?.();
+      return data(api.GET("/gateways", { params: { query: { ...attention, ...filters } } }));
     },
+    refetchInterval: LOOK_AGAIN,
   });
+}
+
+/** The directory's filters on a gateway's page, without the page of its own history. */
+function directoryOf(query: URLSearchParams) {
+  const directory = new URLSearchParams(query);
+  directory.delete("before");
+  return directory;
+}
+
+/** The gateways of the view a gateway was opened from, beside it. */
+export function GatewaysPane({ current, query }: { current: string; query: URLSearchParams }) {
+  const directory = directoryOf(query);
+  const page = useGateways(directory);
+  if (!page.data?.gateways.length) return null;
+  return (
+    <ListPane
+      label={t.gateways.pane}
+      rows={page.data.gateways.map((gateway) => ({
+        key: gateway.recipient,
+        href: link(`gateway/${gateway.recipient}`, directory),
+        current: gateway.recipient === current,
+        content: (
+          <>
+            <span className="font-semibold">{gateway.name}</span>
+            <Health gateway={gateway} />
+          </>
+        ),
+      }))}
+    />
+  );
+}
+
+export function Gateways({ query }: { query: URLSearchParams }) {
+  const page = useGateways(query);
   const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -103,103 +130,183 @@ export function Gateways({ query }: { query: URLSearchParams }) {
   const gateways = page.data?.gateways ?? [];
   return (
     <>
-      <Title kicker="GWA / Commissioning">Gateway directory</Title>
+      <Title>{t.gateways.title}</Title>
       <Panel>
-        <form className="mb-4 flex flex-wrap items-end gap-3" onSubmit={search}>
+        <form className="mb-3 flex flex-wrap items-end gap-3" onSubmit={search}>
           <Field
-            label="Gateway name or recipient"
+            search
+            label={t.gateways.search}
             name="search"
             maxLength={128}
             defaultValue={query.get("search") ?? ""}
-            placeholder="Name or recipient"
           />
           <Choice
-            label="Inventory status"
+            label={t.gateways.status}
             name="status"
             value={query.get("status") ?? ""}
             options={[
-              ["", "All gateways"],
-              ["active", "Active"],
-              ["retired", "Retired"],
+              ["", t.gateways.all],
+              ["active", t.marks.active],
+              ["retired", t.marks.retired],
             ]}
           />
           <Choice
-            label="Needs attention"
+            label={t.gateways.attention}
             name="health"
-            value={health}
-            options={[
-              ["", "Any health"],
-              ...Object.entries(healthFilters).map(([key, [text]]): [string, string] => [
-                key,
-                text,
-              ]),
-            ]}
+            value={query.get("health") ?? ""}
+            options={[["", t.gateways.anyHealth], ...Object.entries(t.gateways.health)]}
           />
           <Field
-            label="Firmware"
+            label={t.gateways.firmware}
             name="firmware"
             maxLength={256}
             defaultValue={query.get("firmware") ?? ""}
-            placeholder="Exact version"
+            placeholder={t.gateways.exact}
           />
-          <Button type="submit">Search</Button>
+          <Button type="submit">{t.gateways.submit}</Button>
           {query.size ? (
-            <ActionLink tone="quiet" href="#routes">
-              Clear filters
+            <ActionLink look="quiet" href="#routes">
+              {t.gateways.clear}
             </ActionLink>
           ) : null}
         </form>
         {page.data ? (
           <>
-            <p role="status" className="mb-2 text-sm text-muted">
-              {gateways.length} {gateways.length === 1 ? "gateway" : "gateways"} on this page
+            <p role="status" className="mb-1 text-callout text-text-2">
+              {t.gateways.count(gateways.length)}
             </p>
             <Table
-              headers={["Gateway", "Health", "Firmware", "Last contact (UTC)", "Status"]}
-              empty={
-                query.size
-                  ? "No gateways match these filters. Clear filters to see all assigned gateways."
-                  : "You have no assigned gateways."
-              }
+              headers={t.gateways.columns}
+              empty={query.size ? t.gateways.noMatch : t.gateways.empty}
               rows={gateways.map((gateway) => ({
                 key: gateway.recipient,
                 cells: [
                   <span key="n" className="flex flex-col">
-                    <a className="font-medium" href={link(`gateway/${gateway.recipient}`, query)}>
+                    <a className="font-semibold" href={link(`gateway/${gateway.recipient}`, query)}>
                       {gateway.name}
                     </a>
-                    <span className="text-xs text-muted sm:whitespace-nowrap">
-                      <code>{gateway.recipient}</code> · Rev {gateway.revision}
+                    <span className="num text-callout text-text-2">
+                      {gateway.recipient} · {t.view.revision(gateway.revision)}
                       {gateway.tr_edition === "2.0" ? null : ` · TR v${gateway.tr_edition}`}
                     </span>
                   </span>,
                   <Health key="h" gateway={gateway} />,
-                  <span key="firmware" className="inline-block sm:min-w-24">
-                    {gateway.firmware ?? "—"}
-                  </span>,
-                  gateway.last_contact ? instant(gateway.last_contact) : "Never",
-                  state(gateway.active),
+                  gateway.firmware ?? t.view.none,
+                  gateway.last_contact ? (
+                    <Time key="c" at={gateway.last_contact} />
+                  ) : (
+                    t.gateways.never
+                  ),
+                  standing(gateway.active),
                 ],
               }))}
             />
-            <Actions>
-              {query.has("after") ? (
-                <ActionLink tone="quiet" href={link("routes", query, { after: null })}>
-                  First page
-                </ActionLink>
-              ) : null}
-              {page.data.next ? (
-                <ActionLink href={link("routes", query, { after: page.data.next })}>
-                  Next page →
-                </ActionLink>
-              ) : null}
-            </Actions>
+            <Pages
+              first={query.has("after") && link("routes", query, { after: null })}
+              next={
+                page.data.next && [
+                  link("routes", query, { after: page.data.next }),
+                  t.view.nextPage,
+                ]
+              }
+            />
           </>
         ) : (
           <Loading />
         )}
       </Panel>
     </>
+  );
+}
+
+function Identity({ gateway: g }: { gateway: Schemas["Gateway"] }) {
+  return (
+    <Panel title={t.gateway.identity}>
+      <Facts
+        items={[
+          [t.gateway.revision, g.revision],
+          [t.gateway.edition, g.tr_edition === "2.0" ? "v2.0" : t.gateway.withoutWan(g.tr_edition)],
+          !!g.tr_certificate && [t.gateway.trCertificate, g.tr_certificate],
+          [
+            t.gateway.certificate,
+            <span key="t" className="flex flex-wrap items-center gap-2">
+              {t.gateway.validUntil(instant(g.certificate_expires))}
+              {g.active ? <Expiry end={g.certificate_expires} /> : null}
+            </span>,
+          ],
+          [t.gateway.pin, <Hex key="p">{g.pin}</Hex>],
+          [
+            t.gateway.meteringPoint,
+            g.installation?.metering_point ?? (
+              <span key="m" className="text-text-2">
+                {t.gateway.unbound}
+              </span>
+            ),
+          ],
+          !!g.installation?.units.length && [t.gateway.units, g.installation.units.join(", ")],
+          !!g.installation && [
+            t.gateway.controlPath,
+            g.installation.control_path ? (
+              [
+                t.gateway.paths[g.installation.control_path],
+                g.installation.relay_contacts && t.gateway.relays,
+              ]
+                .filter(Boolean)
+                .join(", ")
+            ) : (
+              <span key="c" className="text-text-2">
+                {t.gateway.noPath}
+              </span>
+            ),
+          ],
+          !!g.installation?.zero_feed_in_since && [
+            t.gateway.zeroFeedIn,
+            utcDay(g.installation.zero_feed_in_since),
+          ],
+        ]}
+      />
+    </Panel>
+  );
+}
+
+function History({ gateway: g, query }: { gateway: Schemas["Gateway"]; query: URLSearchParams }) {
+  const page = `gateway/${g.recipient}`;
+  return (
+    <Panel title={t.gateway.history}>
+      <Table
+        headers={t.gateway.historyColumns}
+        empty={t.gateway.historyEmpty}
+        rows={g.history.revisions.map((entry) => ({
+          key: String(entry.revision),
+          cells: [
+            <span key="r" className="flex flex-col items-start">
+              <strong className="font-semibold">{entry.revision}</strong>
+              {standing(entry.active)}
+            </span>,
+            <div key="c">
+              <strong className="font-semibold">{entry.name}</strong>
+              <p>{entry.reason}</p>
+              <Disclosure summary={t.gateway.certificateDetail}>
+                <Hex>{entry.pin}</Hex>
+                <p className="text-text-2">
+                  {t.gateway.validUntil(instant(entry.certificate_expires))} · TR-03109-1 v
+                  {entry.tr_edition}
+                </p>
+              </Disclosure>
+            </div>,
+            <span key="x" className="flex flex-col wrap-anywhere">
+              {entry.receipt}
+              <span>{entry.actor}</span>
+              <Time at={entry.at} />
+            </span>,
+          ],
+        }))}
+      />
+      <Pages
+        first={query.has("before") && link(page, query, { before: null })}
+        next={g.history.next && [link(page, query, { before: g.history.next }), t.view.nextPage]}
+      />
+    </Panel>
   );
 }
 
@@ -216,122 +323,42 @@ export function Gateway({ recipient, query }: { recipient: string; query: URLSea
       ),
   });
   if (gateway.error) return <Unavailable error={gateway.error} page={`gateway/${recipient}`} />;
-  if (!gateway.data) return <Loading />;
+  if (!gateway.data) return <Loading rows={8} />;
   const g = gateway.data;
-  const directory = new URLSearchParams(query);
-  directory.delete("before");
-  const page = `gateway/${recipient}`;
-  const from = link(page, query).slice(1);
+  const from = link(`gateway/${recipient}`, query).slice(1);
   return (
     <>
-      <Back href={link("routes", directory)}>Gateway directory</Back>
-      <Title kicker="GWA / Gateway" detail={g.recipient} action={state(g.active)}>
+      <Onward back href={link("routes", directoryOf(query))}>
+        {t.gateways.title}
+      </Onward>
+      <Title
+        detail={
+          <span className="num">
+            {g.recipient} · {standing(g.active)}
+          </span>
+        }
+        action={
+          <>
+            <ActionLink href={link("orders", { recipient, from })}>{t.gateway.orders}</ActionLink>
+            {user.writable && takesOrders(g) ? (
+              <ActionLink look="primary" href={link("new", { recipient, from })}>
+                {t.orders.create}
+              </ActionLink>
+            ) : null}
+          </>
+        }
+      >
         {g.name}
       </Title>
-      <Panel title="Commissioned identity">
-        <Facts
-          items={[
-            ["Current revision", g.revision],
-            [
-              "TR-03109-1 edition",
-              g.tr_edition === "2.0" ? "v2.0" : `v${g.tr_edition}, without WAN-API`,
-            ],
-            [
-              "TLS certificate",
-              <span key="t" className="flex flex-wrap items-center gap-2">
-                Valid until {instant(g.certificate_expires)}
-                {g.active ? <Expiry end={g.certificate_expires} /> : null}
-              </span>,
-            ],
-            ["Peer SHA-256", <Hex key="p">{g.pin}</Hex>],
-            [
-              "Metering point",
-              g.installation ? (
-                <code key="m">{g.installation.metering_point}</code>
-              ) : (
-                <span key="m" className="text-muted">
-                  Not bound. Delivery events will name only the gateway.
-                </span>
-              ),
-            ],
-            ...(g.installation?.units.length
-              ? ([
-                  [
-                    "Controllable units",
-                    <span key="u" className="flex flex-wrap gap-2">
-                      {g.installation.units.map((unit) => (
-                        <code key={unit}>{unit}</code>
-                      ))}
-                    </span>,
-                  ],
-                ] as [string, React.ReactNode][])
-              : []),
-          ]}
-        />
-        {g.active && g.tr_edition !== "2.0" ? (
-          <Note>
-            This gateway takes no orders: the WAN-API starts with TR-03109-1 v2.0. Commission it as
-            2.0 after its update.
-          </Note>
-        ) : null}
-        <Actions>
-          <ActionLink href={link("orders", { recipient, from })}>
-            Orders for this gateway
-          </ActionLink>
-          {user.writable && takesOrders(g) ? (
-            <ActionLink tone="primary" href={link("new", { recipient, from })}>
-              New order
-            </ActionLink>
-          ) : null}
-        </Actions>
-      </Panel>
-      <GatewayState recipient={recipient} revision={g.revision} orders={takesOrders(g)} />
-      <Panel title="Revision history">
-        <Table
-          headers={["Revision", "Change", "Receipt"]}
-          empty="No revisions on this page."
-          rows={g.history.revisions.map((entry) => ({
-            key: String(entry.revision),
-            cells: [
-              <span key="r" className="flex flex-col items-start gap-1">
-                <strong>{entry.revision}</strong>
-                {state(entry.active)}
-              </span>,
-              <span key="c" className="flex flex-col gap-1">
-                <strong>{entry.name}</strong>
-                <span>{entry.reason}</span>
-                <details>
-                  <summary className="cursor-pointer text-sm text-accent">
-                    Certificate and edition
-                  </summary>
-                  <Hex>{entry.pin}</Hex>
-                  <p className="text-sm text-muted">
-                    Valid until {instant(entry.certificate_expires)} · TR-03109-1 v
-                    {entry.tr_edition}
-                  </p>
-                </details>
-              </span>,
-              <span key="x" className="flex flex-col">
-                <strong className="font-mono text-xs">{entry.receipt}</strong>
-                <span>{entry.actor}</span>
-                <span className="text-muted">{entry.at}</span>
-              </span>,
-            ],
-          }))}
-        />
-        <Actions>
-          {query.has("before") ? (
-            <ActionLink tone="quiet" href={link(page, query, { before: null })}>
-              First page
-            </ActionLink>
-          ) : null}
-          {g.history.next ? (
-            <ActionLink href={link(page, query, { before: g.history.next })}>
-              Next page →
-            </ActionLink>
-          ) : null}
-        </Actions>
-      </Panel>
+      {g.active && g.tr_edition !== "2.0" ? (
+        <div className="mb-4">
+          <Note tone="info">{t.gateway.noOrders}</Note>
+        </div>
+      ) : null}
+      <GatewayState recipient={recipient} revision={g.revision} orders={takesOrders(g)}>
+        <Identity gateway={g} />
+      </GatewayState>
+      <History gateway={g} query={query} />
     </>
   );
 }

@@ -12,7 +12,7 @@ A useful report names the commit or version, the component (a crate, `gwad`, the
 
 - The crates, `gwad` under `services/` with its MCP tools, the desk under `web/desk/`, the simulators under `tools/` and the scripts that build or check them.
 - The released image `ghcr.io/hupe1980/imsys-gwad` and the workflows that build it and sign its attestations. Verify an image with `gh attestation verify oci://ghcr.io/hupe1980/imsys-gwad:VERSION --repo hupe1980/imsys`.
-- Anything that lets a meter value reach the administrator, lets a party read or change another household's values, opens a delivery outside its EMT, dispatches an order without a current grant, accepts a token that is forged, expired, meant for another audience or held by a revoked account, lets an account dispatch, bypass the signed wake-up or callback pinning, act on an unsigned event, or keep personal data after an erasure.
+- Anything that lets a meter value reach the administrator, lets a party read or change another household's values, opens a delivery outside its EMT, dispatches an order without a current grant, accepts a token that is forged, expired, meant for another audience or held by a revoked account, lets an account dispatch anything but its own power limit, bypass the signed wake-up or callback pinning, act on an unsigned event, or keep personal data after an erasure.
 - The published site, where it misstates a security property of the code.
 
 ## Not in scope

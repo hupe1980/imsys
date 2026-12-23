@@ -124,8 +124,14 @@ def lab(command, bins, fleet, protocol, state=None, dev=False):
             devices.extend([other_meter, other_emt, other_gateway])
             routes.append(upsert(other_recipient, "Workshop gateway", "workshop", callback, other_udp))
             bindings.append((other_recipient, "workshop", second / "management/gwa"))
-        os.environ["GWAD_PROVISIONING"] = str(write_policy(work, [callback], bindings))
+        os.environ["GWAD_PROVISIONING"] = str(write_policy(
+            work, [callback], bindings, events={"source": "https://gwa.example/tenants/demo/imsys"}))
         commission(bins["gwad"], work, routes, "initial", "Commission simulator fleet")
+        # A heat pump behind a control box, and one the workshop gateway limits itself.
+        for route, path in zip(routes, ("box", "direct")):
+            subprocess.run([bins["gwad"], "installation", "set", route["recipient"], "--metering-point",
+                            f"DE00012345678901234567890{route['recipient'][-8:]}", "--control-path", path],
+                           check=True, stdout=subprocess.DEVNULL)
         # The operator's identity provider, for platform accounts (D-019).
         token_issuer, _ = stack.enter_context(issuer(work / "issuer"))
         os.environ["GWAD_ACCOUNTS_CONFIG"] = str(work / "issuer/accounts.json")
@@ -164,6 +170,10 @@ def lab(command, bins, fleet, protocol, state=None, dev=False):
                            kind=kind)
             request(operator_ui, f"v1/orders/{order['id']}/dispatches", {"after": 0}, 202)
             until(lambda: request(operator_ui, f"v1/orders/{order['id']}"), lambda job: job["state"] == "completed")
+        order = submit(origin, fragment.removeprefix("access="), RECIPIENT, "demo-limit", 1, limit={
+            "direction": "consumption", "max_power_watts": 4200, "duration_seconds": 14400})
+        request(operator_ui, f"v1/orders/{order['id']}/dispatches", {"after": 0}, 202)
+        until(lambda: request(operator_ui, f"v1/orders/{order['id']}"), lambda job: job["state"] == "completed")
         urls = {"MME_UI":meter_ui, "SMGW_UI":gateway_ui, "EMT_UI":emt_ui, "GWA_UI":operator_ui}
         issuer_env = {"TOKEN_ISSUER": token_issuer, "TOKEN_ISSUER_CA": str(work / "issuer/ca.pem")}
         if dev:

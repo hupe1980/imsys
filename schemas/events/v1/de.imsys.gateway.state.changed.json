@@ -41,6 +41,11 @@
         "2.0"
       ]
     },
+    "tr_certificate": {
+      "description": "The gateway's TR-03109-1 certificate at the BSI. Absent until commissioning recorded it.",
+      "type": "string",
+      "pattern": "^BSI-K-TR-[0-9]{4}-[0-9]{4}$"
+    },
     "certificate_expires": {
       "type": "string",
       "format": "date-time",

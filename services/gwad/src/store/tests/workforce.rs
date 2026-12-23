@@ -115,12 +115,14 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
             .fetch_one(&mut admin.db)
             .await?;
     let mut tx = admin.db.begin().await?;
-    assert!(access::authorize_issuance(&mut tx, &principal, issuance, home.gateway_id).await?);
+    assert!(
+        access::authorize_issuance(&mut tx, &principal, issuance, home.gateway_id, false).await?
+    );
     tx.commit().await?;
 
     // The worker acts on the original decision even after its browser signs out.
     let candidate = admin
-        .due_receipts(None, &[], false)
+        .due_receipts(None, &[], false, false)
         .await?
         .into_iter()
         .find(|c| c.job == before.id)
@@ -225,11 +227,13 @@ pub(super) async fn check(url: &str, key: &str, home: &Job, away: &Job) -> Resul
             .is_none()
     );
     let mut tx = admin.db.begin().await?;
-    assert!(!access::authorize_issuance(&mut tx, &principal, issuance, home.gateway_id).await?);
+    assert!(
+        !access::authorize_issuance(&mut tx, &principal, issuance, home.gateway_id, false).await?
+    );
     tx.commit().await?;
     assert!(admin.issue_session(issuer, &subject, &three).await?);
     let candidate = admin
-        .due_receipts(None, &[], false)
+        .due_receipts(None, &[], false, false)
         .await?
         .into_iter()
         .find(|c| c.job == waiting.id)

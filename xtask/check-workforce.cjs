@@ -66,7 +66,7 @@ function request(method, route, cookie, headers = {}, json) {
 
 async function keyboard(page, target) {
   await target.waitFor();
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 112; i++) {
     if (await target.evaluate((el) => el === document.activeElement)) {
       await page.keyboard.press("Enter");
       return;
@@ -181,10 +181,8 @@ async function verify(browser) {
   assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
   await keyboard(page, page.getByRole("link", { name: /New order/ }));
   await page.getByRole("heading", { name: "New order", exact: true }).waitFor();
-  assert.equal(
-    await page.getByLabel("Commissioned gateway").inputValue(),
-    north,
-  );
+  // The only gateway in the assignment needs no choosing.
+  await page.getByText(north).first().waitFor();
   await keyboard(page, page.getByRole("button", { name: "Place order" }));
   await page.getByRole("heading", { name: /^Order #\d+$/ }).waitFor();
   const id = new URL(page.url()).hash.match(/^#order\/(\d+)/)[1];
@@ -356,7 +354,7 @@ async function verify(browser) {
       ).status,
       401,
     );
-    await previous.page.getByRole("button", { name: /Refresh/ }).click();
+    await previous.page.getByRole("button", { name: "Refresh", exact: true }).click();
     await previous.page
       .getByRole("heading", { name: "Employee sign-in" })
       .waitFor();

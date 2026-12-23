@@ -1,6 +1,6 @@
 {
   "name": "gwa-desk",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "description": "The GWA desk: place and dispatch orders, and see which gateways need attention. Served by `gwad ui --desk web/desk/dist`.",
   "type": "module",
@@ -14,8 +14,9 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome ci .",
     "format": "biome check --write .",
+    "design-lint": "node scripts/design-lint.mjs",
     "test": "vitest run",
-    "check": "node scripts/gen-api.mjs --check && tsc --noEmit && biome ci . && vitest run && vite build --logLevel warn"
+    "check": "node scripts/gen-api.mjs --check && tsc --noEmit && biome ci . && npm run design-lint && vitest run && vite build --logLevel warn"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.6",

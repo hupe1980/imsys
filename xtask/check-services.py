@@ -305,6 +305,31 @@ def run(bins, work, stack):
     command("submit", prefix + "no-window", recipient, "--state", "--window-start", "900", expected=1)
     print("Read the gateway's state and both logs over the WAN-API on its pinned callback.", flush=True)
 
+    # 043: a limit completes on the device's confirmation in the gateway's log, and a lift ends it.
+    site = f"DE01{int(prefix[:12], 16):029d}"[:33]
+    command("installation", "set", recipient, "--metering-point", site, "--control-path", "box")
+
+    def limit(name, *asked):
+        output = command("submit", prefix + name, recipient, "--limit", "consumption", *asked).stdout
+        order = re.match(r"ORDER id=([1-9][0-9]*) kind=limit state=pending revision=1\n", output)[1]
+        running, packet = job(order)
+        relay.sendto(packet, udp)
+        running.finish()
+        return order, command("get", order).stdout
+
+    command("submit", prefix + "no-duration", recipient, "--limit", "consumption", "4200", expected=1)
+    capped, evidence = limit("control-test", "4200", "--duration", "900", "--test")
+    assert "state=completed" in evidence and "ENDED" not in evidence, evidence
+    sent, answered = (int(re.search(rf"{word} sequence=(\d+) at=", evidence)[1]) for word in ("SENT", "ANSWERED"))
+    assert sent < answered, evidence
+    limit("control-lift", "none")
+    evidence = command("get", capped).stdout
+    assert "ENDED reason=lifted" in evidence, evidence
+    # Erasing the household takes the limits and their events with it.
+    command("erase", "metering-point", site, "--basis", "request")
+    assert "LIMIT" not in command("get", capped).stdout
+    print("Limited a device through the gateway, proved it from the gateway's log and lifted the limit.", flush=True)
+
     device.stop()
     with socket.socket() as observer:
         observer.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -459,8 +484,21 @@ def run(bins, work, stack):
     # Bind the household so the following orders report its metering point (033).
     metering_point = f"DE00{int(prefix[:12], 16):029d}"[:33]
     unit = f"unit-{prefix[:8]}"
-    bound = command("installation", "set", recipient, "--metering-point", metering_point, "--unit", unit).stdout
-    assert bound == f'INSTALLATION metering_point="{metering_point}"\nUNIT id="{unit}"\n', bound
+    bound = command("installation", "set", recipient, "--metering-point", metering_point, "--unit", unit,
+                    "--control-path", "direct").stdout
+    assert bound == (f'INSTALLATION metering_point="{metering_point}"\nUNIT id="{unit}"\n'
+                     "CONTROL path=direct relay_contacts=false zero_feed_in_since=-\n"), bound
+
+    # 043: the § 45 MsbG report over ten thousand locations, this gateway's among them.
+    portfolio = work / "portfolio.json"
+    portfolio.write_text(json.dumps({"locations": [
+        {"metering_point": metering_point if i == 0 else f"DE{i:031d}", "due_since": "2027-02-01",
+         "plant": {"watts": 9800, "commissioned": "2027-01-20"}} for i in range(10_000)]}))
+    started = time.monotonic()
+    standings = json.loads(command("quota", portfolio, "--json").stdout)
+    assert time.monotonic() - started < 2, "the quota report is slow"
+    [every_plant] = [s for s in standings if s["rule"] == "2d"]
+    assert (every_plant["due"], every_plant["equipped"], every_plant["to_quota"]) == (10_000, 1, 8_999), every_plant
 
     def start_desk(*options):
         process = Service(stack, bins["gwad"], "ui", AUTO, *options)
@@ -589,6 +627,8 @@ def run(bins, work, stack):
     assert all(e["data"]["gateway"] == recipient for e in feed["items"]), feed
     state = [e for e in feed["items"] if e["type"] == "de.imsys.gateway.state.changed"]
     assert state[-1]["data"]["state"]["clock"]["synchronized"] and not state[-1]["data"]["active"]
+    # 043: the erased household's limits left no event.
+    assert not [e for e in feed["items"] if "limit." in e["type"] or "control-path." in e["type"]], feed
     follow = api(origin, assigned, "v1/events?cursor=" + feed["next_cursor"])
     assert follow == {"items": [], "next_cursor": feed["next_cursor"]}
     assert api(origin, unassigned, "v1/events")["items"] == []

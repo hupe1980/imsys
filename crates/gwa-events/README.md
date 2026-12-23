@@ -7,6 +7,10 @@
 | `de.imsys.gateway.delivery.accepted` | A gateway accepted an order and delivers to its EMT | `DeliveryAccepted` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.accepted.json) |
 | `de.imsys.gateway.delivery.failed` | A gateway refused an order | `DeliveryFailed` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.failed.json) |
 | `de.imsys.gateway.delivery.superseded` | An operator replaced a pending order with a successor | `DeliverySuperseded` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.delivery.superseded.json) |
+| `de.imsys.gateway.limit.confirmed` | The device confirmed a power limit or its lift | `LimitConfirmed` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.limit.confirmed.json) |
+| `de.imsys.gateway.limit.failed` | A limit was refused, not answered or not delivered | `LimitFailed` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.limit.failed.json) |
+| `de.imsys.gateway.limit.ended` | A confirmed cap expired, was replaced or was lifted | `LimitEnded` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.limit.ended.json) |
+| `de.imsys.gateway.control-path.tested` | A test of the site's control path ended | `ControlPathTested` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.control-path.tested.json) |
 | `de.imsys.gateway.state.changed` | A gateway reported its state, or the inventory changed it; `data` is the whole state | `StateChanged` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.state.changed.json) |
 | `de.imsys.gateway.alarm.raised` | A gateway's clock is invalid, or its log holds a watched event | `AlarmRaised` · [schema](https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.alarm.raised.json) |
 

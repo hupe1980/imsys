@@ -182,11 +182,11 @@ impl PowerLimitBridge {
         let limit = self
             .command(event, expires_at, now)?
             .map(LimitWrite::active);
-        if guard.direction() != self.direction || !guard.is_ready(&self.device) {
+        if !guard.serves(self.direction) || !guard.is_ready(&self.device, self.direction) {
             return Err(BridgeError::PeerUnavailable);
         }
         guard
-            .require(&self.device, limit, now)
+            .require(&self.device, self.direction, limit)
             .map_err(|_| BridgeError::InvalidValue)?;
         Ok(ScheduledLimit {
             control_number: event.request.ctl_num,

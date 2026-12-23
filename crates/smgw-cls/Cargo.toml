@@ -26,14 +26,14 @@ fsch-tariff = ["std", "iec61850-kit/client"]
 zaehlzeit = ["std", "dep:metering"]
 
 [dependencies]
-cls-eedi = { version = "0.3", features = ["mqtt", "aws-lc-rs"], optional = true }
-eebus = { version = "0.16", default-features = false, optional = true }
+cls-eedi = { version = "0.4", features = ["mqtt", "aws-lc-rs"], optional = true }
+eebus = { version = "0.19", default-features = false, optional = true }
 openssl = { workspace = true, optional = true }
 smgw-sec = { workspace = true, features = ["async-tls"], optional = true }
 tokio = { workspace = true, optional = true }
 tokio-openssl = { version = "0.6", optional = true }
 iec61850-kit = { version = "0.9", default-features = false, optional = true }
-metering = { version = "0.36", optional = true }
+metering = { version = "0.40", optional = true }
 
 [[example]]
 name = "mms_read"

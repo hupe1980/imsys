@@ -59,7 +59,7 @@ def check_mcp(dispatcher, reader, job):
     assert info["serverInfo"]["name"] == "gwad" and "tools" in info["capabilities"]
     tools = mcp(reader, "tools/list")["tools"]
     assert sorted(t["name"] for t in tools) == [
-        "get_dispatch", "get_gateway", "get_gateway_state", "get_order", "list_gateway_log",
+        "get_dispatch", "get_gateway", "get_gateway_state", "get_order", "get_queues", "list_gateway_log",
         "list_gateways", "list_orders"]
     assert all(t["annotations"]["readOnlyHint"] and t["_meta"]["x-mcp"]["level"] == "read" for t in tools)
     def call(key, name, arguments):
@@ -130,6 +130,31 @@ def check_accounts(dispatcher):
     assert mcp(platform, "initialize", status=403) == 403
     api(dispatcher, f"v1/orders/{order['id']}/dispatches", {"after": 0}, 202)
     until(lambda: api(platform, f"v1/orders/{order['id']}"), lambda o: o["state"] == "accepted")
+
+    # 043: a platform's limit is dispatched at once; the outcome is what the device did.
+    def limit(reference, watts, status=201):
+        return submit_order(origin, platform, north, reference, 1, status=status, limit={
+            "direction": "consumption", "max_power_watts": watts, "duration_seconds": 900})
+    def settled(order):
+        return until(lambda: api(platform, f"v1/orders/{order['id']}"), lambda o: o["state"] != "pending")
+    submit_order(origin, platform, south, "limit-outside", 1, status=404, limit={"direction": "consumption"})
+    gateway = os.environ["SMGW_UI"]
+    for answer, state, failure in [("confirms", "completed", None), ("refuses", "failed", "device_refused"),
+                                   ("silent", "failed", "unanswered")]:
+        private_api(gateway, "gateway/device", {"device": answer})
+        started = time.monotonic()
+        order = settled(limit("limit-" + answer, 4200))
+        assert (order["state"], order.get("failure")) == (state, failure), order
+        assert order["created_by_id"] == order["receipts"][0]["employee_id"] == "esales", order
+        print(f"A platform's limit on a device that {answer}: {state} after {time.monotonic() - started:.1f} s.")
+    outcomes = [(e["type"], e["data"]["client_reference"]) for e in api(platform, "v1/events?limit=500")["items"]
+                if e.get("subject", "").startswith("limit-")]
+    assert outcomes == [("de.imsys.gateway.limit.confirmed", "limit-confirms"),
+                        ("de.imsys.gateway.limit.failed", "limit-refuses"),
+                        ("de.imsys.gateway.limit.failed", "limit-silent")], outcomes
+    # A repeat finds the settled order and sends nothing again.
+    assert len(settled(limit("limit-silent", 4200))["receipts"]) == 1
+    private_api(gateway, "gateway/device", {"device": "confirms"})
 
     # Tokens for another audience, from an unbound client or signed by another key: 401.
     assert "invalid_token" in unauthorized("api/v1/session", issue(issuer, ca, "esales-portal", "https://other.example"))
@@ -289,6 +314,15 @@ def run():
     check_mcp(a, reader, first)
     check_accounts(a)
     check_health(a, b, reader)
+    # 043: a gateway that limits its device itself leaves the same evidence as a control box.
+    paths = {}
+    for key, recipient in [(a, north), (b, south)]:
+        order = submit_order(origin, key, recipient, "both-paths", 1, limit={
+            "direction": "consumption", "max_power_watts": 3000, "duration_seconds": 60})["id"]
+        api(key, f"v1/orders/{order}/dispatches", {"after": 0}, 202)
+        limit = until(lambda: api(key, f"v1/orders/{order}"), lambda o: o["state"] == "completed")["limit"]
+        paths[limit["control_path"]] = {k for k, v in limit.items() if v is not None}
+    assert set(paths) == {"box", "direct"} and paths["box"] == paths["direct"], paths
     check_scale()
     work = Path(os.environ["IMSYS_LAB_DIR"])
     gwad = os.environ["IMSYS_GWAD"]

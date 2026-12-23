@@ -12,7 +12,7 @@ use eebus::{
     usecases::{
         limitation::{
             self, ControllableSystem, ControllableSystemActor, CsConfig, CsFeatures, Direction,
-            EnergyGuardActor,
+            EnergyGuardActor, FailsafeValues,
         },
         lpc, lpp,
     },
@@ -79,12 +79,17 @@ impl Peers {
                     .with_feature(limitation::device_diagnosis_feature(2)),
             )
             .unwrap();
+        let failsafe = FailsafeValues::new(Duration::from_secs(7200));
         let guard = EnergyGuardActor::new(
-            direction,
             controller.address_of(&[1], 1),
             controller.address_of(&[1], 2),
+            match direction {
+                Direction::Consumption => failsafe.consumption(4200.0),
+                Direction::Production => failsafe.production(4200.0),
+            },
             zero,
-        );
+        )
+        .unwrap();
         let mut controller = Engine::new(controller);
         controller.add_use_case([1], 1, guard_role);
 
@@ -230,7 +235,7 @@ fn both_guards_deliver_signed_limits_confirm_readback_and_distinguish_zero_from_
                 peers.writes,
                 [(expected.is_some(), sign * expected.unwrap_or(0.0))]
             );
-            let applied = peers.guard.applied_limit(&device).unwrap();
+            let applied = peers.guard.applied_limit(&device, direction).unwrap();
             assert_eq!(
                 (applied.is_active, applied.watts()),
                 (expected.is_some(), expected.unwrap_or(0.0))
@@ -341,7 +346,7 @@ fn production_mapping_requires_one_changeable_limit_measured_in_watts() {
     let mut peers = Peers::new(Direction::Production);
     peers.commission();
     let device = peers.appliance.device().address().clone();
-    assert!(peers.guard.is_ready(&device));
+    assert!(peers.guard.is_ready(&device, Direction::Production));
     let target = peers.appliance.device().address_of(&[1], 1);
     let bridge = PowerLimitBridge::new(
         Direction::Production,
@@ -380,7 +385,11 @@ fn production_mapping_requires_one_changeable_limit_measured_in_watts() {
     peers.system.publish(&mut peers.appliance, Duration::ZERO);
     peers.read_load_control(Function::LoadControlLimitListData, Duration::ZERO);
 
-    assert!(peers.guard.is_ready(peers.appliance.device().address()));
+    assert!(
+        peers
+            .guard
+            .is_ready(peers.appliance.device().address(), Direction::Production)
+    );
     let CmdData::LoadControlLimitDescriptionListData(description) =
         limitation::limit_description(Direction::Production)
     else {

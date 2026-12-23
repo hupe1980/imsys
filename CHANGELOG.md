@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.11.0
+
+The desk limits a device behind a gateway and proves from the gateway's log that the device confirmed it.
+
+### Crates
+
+- `smgw-wan`: `control` holds power limits and reads their evidence (BSI.12020, BSI.12021) from the system log. `Trigger::Limit` orders one, as a lab profile. **Breaking:** `Trigger::device` is gone.
+- `gwa-events`: `de.imsys.gateway.limit.confirmed`, `.failed`, `.ended` and `de.imsys.gateway.control-path.tested`. **Breaking:** `StateChanged` carries `tr_certificate`. The envelope builds on cloudevents-kit 0.3.
+- **Breaking:** `smgw-cls` builds on eebus 0.19, cls-eedi 0.4 and metering 0.40, `smgw-lmn` on mbus-kit 0.5.
+
+### Administrator (`gwad`, not published)
+
+- Orders of kind `limit` cap or lift consumption or production. They complete on the device's confirmation, and fail with the reason when it refuses or stays silent. CLI: `gwad submit KEY RECIPIENT --limit`.
+- A platform account's limit is dispatched at once, in a slot kept for limits.
+- `gwad installation set` records the site's control path (`box` or `direct`), relay contacts and a declared zero feed-in.
+- `gwad quota` compares a portfolio with the rollout quotas of § 45(1) MsbG as in force from 2027.
+- A gateway certified to TR-03109-1 v1.1 can no longer be newly commissioned after 2027-12-31. A manifest may name the gateway's `tr_certificate`.
+- The desk's rail counts what waits: orders to dispatch, stopped or failed, limits in force, and gateways that need attention. One decision dispatches a selection of orders. Orders are found by metering point or reference, and the order form searches the whole fleet. API: `GET /api/v1/queues` and new order filters; MCP: `get_queues`.
+- Every list and count answers in about 0.2 seconds with 200,000 gateways and 2 million orders, measured on one laptop.
+- The desk speaks German and English, shows German time, and has a command palette and keyboard shortcuts. A list stays beside the open order or gateway on a wide screen. Dispatch shows what goes out and asks once.
+- The order form places limits. An order's page shows when the device confirmed, with the log entry, and when the limit ended.
+- `erasure@1` also deletes the household's limits and their events, including one written while the erasure runs.
+- **Breaking:** the schema changed. Initialize a fresh database with `gwad init`.
+
+### Simulators
+
+- `smgw-sim` passes limits to a simulated device that confirms, refuses or stays silent. `just demo` opens with a limit in force.
+
 ## 0.10.0
 
 The desk records each gateway's TR-03109-1 edition and certificate end date, and orders only from gateways that have the WAN-API.

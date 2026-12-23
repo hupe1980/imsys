@@ -90,8 +90,9 @@ pub(super) async fn replace_pending(
                         .into(),
                 );
             };
+            super::limit::inherit(tx, id, child).await?;
             sqlx::query(
-                "UPDATE gwad.jobs SET state = 'superseded', successor_id = $2, rollover_reason = $3,replaced_by=$4,replaced_label=$5
+                "UPDATE gwad.jobs SET state = 'superseded', settled_at = clock_timestamp(), successor_id = $2, rollover_reason = $3,replaced_by=$4,replaced_label=$5
                  WHERE id = $1",
             )
             .bind(id)

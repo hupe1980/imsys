@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef } from "react";
 import { useAction, useFeedback } from "../feedback";
 import { useSession } from "../session";
 import { Button, Field, Panel, Title } from "../ui";
+import { t } from "../words";
 
 export function SignIn() {
   const { mode, message, signIn } = useSession();
@@ -25,24 +26,22 @@ export function SignIn() {
     };
     return (
       <>
-        <Title kicker="GWA">Employee sign-in</Title>
+        <Title>{t.signIn.title}</Title>
         <Panel>
-          <form ref={form} className="flex max-w-md flex-col gap-4" onSubmit={submit}>
+          <form ref={form} className="flex max-w-md flex-col items-start gap-4" onSubmit={submit}>
             <Field
-              label="Employee credential"
+              label={t.signIn.credential}
               name="credential"
               type="password"
               autoComplete="off"
               required
             />
-            <p className="text-sm text-muted">
-              Your GWA administrator issues the credential with <code>gwad grant</code>.
+            <p className="text-text-2">
+              {t.signIn.issued} <code>gwad grant</code>.
             </p>
-            <div>
-              <Button type="submit" tone="primary">
-                Sign in
-              </Button>
-            </div>
+            <Button type="submit" look="primary">
+              {t.signIn.submit}
+            </Button>
           </form>
         </Panel>
       </>
@@ -63,39 +62,25 @@ export function SignIn() {
       let response = await begin(destination);
       // An expired session on a transient form or an obsolete bookmark returns to the orders.
       if (response.status === 400 && destination !== "#orders") response = await begin("#orders");
-      if (!response.ok)
-        throw Error(
-          response.status === 429
-            ? "Too many sign-in attempts. Please try again shortly."
-            : "Organization sign-in is unavailable. Please try again.",
-        );
+      if (!response.ok) throw Error(response.status === 429 ? t.signIn.tooMany : t.signIn.down);
       const { authorization_url } = (await response.json()) as { authorization_url: string };
       window.location.assign(authorization_url);
     });
   };
-  const heading = denied
-    ? "Desk access denied"
+  const [heading, detail] = denied
+    ? [t.signIn.denied, t.signIn.deniedDetail]
     : failed
-      ? "Sign-in unsuccessful"
-      : "Employee sign-in";
-  const detail = denied
-    ? "Ask your GWA administrator for an employee assignment, or sign in with a different account."
-    : failed
-      ? "The sign-in attempt could not be completed. Start a new one to continue."
-      : "Use your organization account to open the gateway administration desk.";
+      ? [t.signIn.failed, t.signIn.failedDetail]
+      : [t.signIn.title, t.signIn.organizationDetail];
   return (
     <>
-      <Title kicker="GWA" detail={detail}>
-        {heading}
-      </Title>
+      <Title detail={detail}>{heading}</Title>
       {denied ? (
-        <a className="font-semibold" href="#orders">
-          Return to sign-in
-        </a>
+        <a href="#orders">{t.signIn.back}</a>
       ) : (
         <form ref={form} onSubmit={organization}>
-          <Button type="submit" tone="primary" pending={pending}>
-            {failed ? "Try sign-in again" : "Sign in with your organization"}
+          <Button type="submit" look="primary" pending={pending}>
+            {failed ? t.signIn.again : t.signIn.organization}
           </Button>
         </form>
       )}

@@ -4,6 +4,7 @@ mod dispatch;
 pub(crate) mod identity;
 pub(crate) mod installation;
 pub(crate) mod inventory;
+pub(crate) mod limit;
 pub(crate) mod management;
 pub(crate) mod queue;
 pub(crate) use dispatch::Candidate;
@@ -39,10 +40,14 @@ pub struct Job {
     pub metering_point: Option<String>,
     /// The household's installation was erased (033).
     pub erased: bool,
+    /// When it was placed, in UTC seconds.
+    pub created_at: i64,
+    /// What a limit order asks for and what came of it; an erasure deletes it.
+    pub limit: Option<limit::Order>,
 }
 
-/// What an order asks of the gateway: to deliver to its EMT, or to report on
-/// itself. None reads the consumer log or a meter value.
+/// What an order asks of the gateway: to deliver to its EMT, to report on
+/// itself, or to limit a device's power. None reads the consumer log or a meter value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// The three-slot window, exported from the profile's history.
@@ -55,6 +60,8 @@ pub enum Kind {
     SystemLog,
     /// New calibration log entries.
     CalibrationLog,
+    /// A power limit for the site's controllable devices (§ 14a EnWG, § 9 EEG).
+    Limit,
 }
 
 impl Kind {
@@ -70,6 +77,7 @@ impl Kind {
             Kind::State => "state",
             Kind::SystemLog => "system_log",
             Kind::CalibrationLog => "calibration_log",
+            Kind::Limit => "limit",
         }
     }
 
@@ -80,6 +88,7 @@ impl Kind {
             "state" => Some(Kind::State),
             "system_log" => Some(Kind::SystemLog),
             "calibration_log" => Some(Kind::CalibrationLog),
+            "limit" => Some(Kind::Limit),
             _ => None,
         }
     }
@@ -92,8 +101,9 @@ pub enum State {
     Accepted,
     /// The desk holds what it read.
     Completed,
-    /// The gateway refused the order.
-    Failed(Refusal),
+    /// The gateway or the device refused the order. A limit whose dispatch
+    /// stopped without an answer has no refusal.
+    Failed(Option<Refusal>),
     Superseded {
         successor: i64,
         replacement_pin: [u8; 32],
@@ -137,7 +147,7 @@ pub struct Reused;
 impl std::fmt::Display for Reused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "this client reference already names an order of another gateway, revision, kind or window",
+            "this client reference already names an order of another gateway, revision, kind, window or limit",
         )
     }
 }
@@ -153,19 +163,36 @@ pub fn valid_reference(reference: &str) -> bool {
         && bytes[bytes.len() - 1] != b' '
 }
 
+/// What an order asks the gateway for.
+#[derive(Clone, Copy)]
+struct Content {
+    kind: Kind,
+    window: Option<ProfileWindow>,
+    limit: Option<limit::Request>,
+}
+
 async fn matching_submission(
     db: &mut PgConnection,
     actor: &str,
     key: &str,
     gateway_id: i64,
     revision: Option<i64>,
-    kind: Kind,
-    window: Option<ProfileWindow>,
+    Content {
+        kind,
+        window,
+        limit,
+    }: Content,
 ) -> Result<Option<i64>> {
     let row = sqlx::query(
-        "SELECT id,gateway_id,revision,kind,first_utc FROM gwad.jobs WHERE created_by=$1 AND request_key=$2",
+        "SELECT j.id,j.gateway_id,j.revision,j.kind,j.first_utc,j.erased_at IS NOT NULL AS erased,
+                l.direction,l.max_watts,l.duration_seconds,l.test
+         FROM gwad.jobs j LEFT JOIN gwad.limits l ON l.job_id=j.id
+         WHERE j.created_by=$1 AND j.request_key=$2",
     )
-    .bind(actor).bind(key).fetch_optional(db).await?;
+    .bind(actor)
+    .bind(key)
+    .fetch_optional(db)
+    .await?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -174,6 +201,12 @@ async fn matching_submission(
         || row.try_get::<Option<i64>, _>("first_utc")? != window.map(|w| w.first())
         || row.try_get::<&str, _>("kind")? != kind.as_str()
         || revision.is_some_and(|r| r != original_revision)
+        || match limit {
+            // The limit is gone with its household; the order still answers its repeat.
+            Some(_) if row.try_get("erased")? => false,
+            Some(request) => limit::Request::from_row(&row)? != request,
+            None => false,
+        }
     {
         return Err(Reused.into());
     }
@@ -240,9 +273,46 @@ impl Store {
         window: impl Into<Option<ProfileWindow>>,
     ) -> Result<Job> {
         let window = window.into();
-        if kind.delivers() != window.is_some() {
+        if kind == Kind::Limit || kind.delivers() != window.is_some() {
             return Err("a delivery order names its window; state and log orders have none".into());
         }
+        let content = Content {
+            kind,
+            window,
+            limit: None,
+        };
+        self.place(key, recipient, revision, content).await
+    }
+
+    /// Place an order to limit the site's power. The site's record must name a
+    /// control path, and a plant that feeds nothing in takes no production limit.
+    pub async fn submit_limit(
+        &mut self,
+        key: &str,
+        recipient: [u8; 9],
+        revision: Option<i64>,
+        request: limit::Request,
+    ) -> Result<Job> {
+        let content = Content {
+            kind: Kind::Limit,
+            window: None,
+            limit: Some(request),
+        };
+        self.place(key, recipient, revision, content).await
+    }
+
+    async fn place(
+        &mut self,
+        key: &str,
+        recipient: [u8; 9],
+        revision: Option<i64>,
+        content: Content,
+    ) -> Result<Job> {
+        let Content {
+            kind,
+            window,
+            limit,
+        } = content;
         if !valid_reference(key) {
             return Err(
                 "a client reference has 1 to 128 printable ASCII characters and no space at either end"
@@ -266,32 +336,29 @@ impl Store {
         .ok_or("unknown gateway recipient")?;
         let label =
             access::authorize_write(&mut tx, self.credential.as_deref(), gateway_id, false).await?;
-        if let Some(id) = matching_submission(
-            &mut tx,
-            &self.actor,
-            key,
-            gateway_id,
-            revision,
-            kind,
-            window,
-        )
-        .await?
+        if let Some(id) =
+            matching_submission(&mut tx, &self.actor, key, gateway_id, revision, content).await?
         {
             tx.commit().await?;
             return self.get(id).await;
         }
         // Serialize new jobs with inventory review, including while a previous read awaits its peer.
+        // The gateway comes before its installation, as binding one locks them.
         sqlx::query("SELECT id FROM gwad.gateways WHERE id=$1 FOR KEY SHARE")
             .bind(gateway_id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query(
+        let control_path = match limit {
+            Some(request) => Some(limit::check_site(&mut tx, gateway_id, &request).await?),
+            None => None,
+        };
+        let created: Option<i64> = sqlx::query_scalar(
             "INSERT INTO gwad.jobs(request_key,client_reference,metering_point,gateway_id,revision,peer_pin,kind,first_utc,created_by,created_label)
              SELECT $1,$1,(SELECT metering_point FROM gwad.installations i WHERE i.gateway_id=g.id),
                     g.id,r.revision,r.peer_pin,$7,$4,$5,$6 FROM gwad.gateways g
              JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
              WHERE g.id=$2 AND r.active AND r.tr_edition='2.0' AND ($3::bigint IS NULL OR r.revision=$3)
-             ON CONFLICT (created_by,request_key) DO NOTHING",
+             ON CONFLICT (created_by,request_key) DO NOTHING RETURNING id",
         )
         .bind(key)
         .bind(gateway_id)
@@ -300,18 +367,13 @@ impl Store {
         .bind(&self.actor)
         .bind(label)
         .bind(kind.as_str())
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        let Some(id) = matching_submission(
-            &mut tx,
-            &self.actor,
-            key,
-            gateway_id,
-            revision,
-            kind,
-            window,
-        )
-        .await?
+        if let (Some(id), Some(request), Some(path)) = (created, limit, control_path) {
+            limit::insert(&mut tx, id, gateway_id, &request, path).await?;
+        }
+        let Some(id) =
+            matching_submission(&mut tx, &self.actor, key, gateway_id, revision, content).await?
         else {
             inventory::require_wan_api(&mut tx, gateway_id).await?;
             return Err("recipient retired or revision changed; review the current target".into());
@@ -324,7 +386,8 @@ impl Store {
         let row = sqlx::query(
             "SELECT j.created_by,j.created_label,j.replaced_by,j.replaced_label,j.gateway_id,j.revision, g.recipient, j.peer_pin, j.kind, j.first_utc, j.state, j.refusal, j.successor_id,
                     j.rollover_reason, child.peer_pin AS replacement_pin, parent.id AS predecessor,
-                    j.client_reference, j.metering_point, j.erased_at IS NOT NULL AS erased
+                    j.client_reference, j.metering_point, j.erased_at IS NOT NULL AS erased,
+                    extract(epoch FROM j.created_at)::bigint AS created_at
              FROM gwad.jobs j JOIN gwad.gateways g ON g.id = j.gateway_id
              LEFT JOIN gwad.jobs child ON child.id = j.successor_id
              LEFT JOIN gwad.jobs parent ON parent.successor_id = j.id
@@ -343,7 +406,11 @@ impl Store {
             "pending" => State::Pending,
             "accepted" => State::Accepted,
             "completed" => State::Completed,
-            "failed" => State::Failed(row.try_get::<&str, _>("refusal")?.parse()?),
+            "failed" => State::Failed(
+                row.try_get::<Option<&str>, _>("refusal")?
+                    .map(str::parse)
+                    .transpose()?,
+            ),
             "superseded" => State::Superseded {
                 successor: row.try_get("successor_id")?,
                 reason: row.try_get("rollover_reason")?,
@@ -351,11 +418,17 @@ impl Store {
             },
             _ => return Err("invalid persisted job state".into()),
         };
+        let kind = Kind::parse(row.try_get("kind")?).ok_or("invalid persisted order kind")?;
+        let limit = match kind {
+            Kind::Limit => limit::get(&mut self.db, id).await?,
+            _ => None,
+        };
         Ok(Job {
             id,
             gateway_id: row.try_get("gateway_id")?,
             revision: row.try_get("revision")?,
-            kind: Kind::parse(row.try_get("kind")?).ok_or("invalid persisted order kind")?,
+            kind,
+            limit,
             recipient: row.try_get::<&[u8], _>("recipient")?.try_into()?,
             pin: row.try_get::<&[u8], _>("peer_pin")?.try_into()?,
             window,
@@ -367,6 +440,7 @@ impl Store {
             client_reference: row.try_get("client_reference")?,
             metering_point: row.try_get("metering_point")?,
             erased: row.try_get("erased")?,
+            created_at: row.try_get("created_at")?,
             state,
         })
     }
@@ -480,12 +554,16 @@ impl Worker {
                 ("failed", Some(refusal.to_string()))
             }
             Outcome::Read(_) => ("completed", None),
+            Outcome::Limit { evidence, .. } => match limit::refusal(evidence) {
+                None => ("completed", None),
+                refused => ("failed", refused),
+            },
         };
         let mut tx = self.store.db.begin().await?;
         // A household erased while its order was in flight gets no event, and
         // nothing read from its gateway is kept.
         let erased: Option<bool> = sqlx::query_scalar(
-            "UPDATE gwad.jobs j SET state=$2, refusal=$4 FROM gwad.gateways g
+            "UPDATE gwad.jobs j SET state=$2, refusal=$4, settled_at=clock_timestamp() FROM gwad.gateways g
             WHERE j.id=$1 AND j.state='pending' AND g.id=j.gateway_id AND g.last_second=$3
             RETURNING j.erased_at IS NOT NULL",
         )
@@ -527,7 +605,10 @@ impl Worker {
                 Outcome::Read(reading) => {
                     management::record(&mut tx, self.id, self.gateway_id, reading).await?;
                 }
-                Outcome::Refused(_) => {}
+                Outcome::Limit { entries, evidence } => {
+                    limit::answered(&mut tx, self.id, self.gateway_id, entries, evidence).await?;
+                }
+                Outcome::Refused(_) => limit::failed(&mut tx, self.id).await?,
             }
         }
         tx.commit().await?;

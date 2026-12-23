@@ -29,11 +29,19 @@ It builds everything, starts a disposable PostgreSQL, two commissioned gateways 
 
 The meter clock starts at 1970-01-01 00:00 UTC. Each service authorizes its own loopback browser session. Ctrl-C removes the fixtures, keys and database; `just demo-down` cleans up after a demo that was killed.
 
+## Work through what waits
+
+The rail lists the work queues with their live counts: orders to dispatch, dispatches that stopped, orders that failed in the last 24 hours, limits in force, and gateways with an alarm, a wrong clock, no contact or an expiring certificate. Each opens the list it counts, and the counts follow an employee's own gateways.
+
+To dispatch several orders, open **To dispatch**, select them or the whole page, and choose **Dispatch**. The desk shows what goes out and asks once. Each order gets its own receipt, and one that could not go is named with its reason and stays selected. An order whose gateway changed since it was placed cannot be selected; it needs a successor.
+
+To find one order, enter a metering point, a client reference, a recipient or `#` and its number, in the list or after <kbd>Ctrl</kbd> <kbd>K</kbd> (<kbd>⌘</kbd> <kbd>K</kbd> on a Mac).
+
 ## Operate a fleet
 
 In **Gateway directory**, open **Demo gateway** and **Workshop gateway** to place orders for two independently commissioned meters. Both gateways call the same GWA listener and deliver to their own EMT. Order details identify the employee who placed the order and who dispatched each attempt. If the revision changes, select **Review replacement revision**, check the target and reason, then **Place successor order**.
 
-If a callback is interrupted, the detail view shows the receipt and its next eligible time. Use the receipt-state filter to find a stopped order. Review the reason before dispatching again. A changed revision requires a successor. Closing the browser leaves an accepted dispatch running.
+If a callback is interrupted, the detail view shows the receipt and its next eligible time. **Dispatch stopped** in the rail lists the orders that need another decision. Review the reason before dispatching again. A changed revision requires a successor. Closing the browser leaves an accepted dispatch running.
 
 For an organization deployment, follow the [workforce sign-in guide](../workforce/). For a local GWA console, run `gwad grant alex dispatcher RECIPIENT` or `gwad grant sam viewer --all` against the initialized database. Give the printed credential to its employee privately. Use it on the sign-in screen at the URL printed by `gwad ui ADDR --desk web/desk/dist`, after building the desk with `just desk`. Credentials expire after eight hours. Rerun the grant to rotate access or use `gwad revoke alex` to end it.
 
@@ -118,7 +126,7 @@ target/debug/gwad inventory preview target/services-state/gateways.json > target
 cat target/services-state/review.json
 ```
 
-`tr_edition` is the TR-03109-1 edition the gateway is certified for, `1.1` or `2.0`. The WAN-API starts with 2.0, so a gateway on 1.1 stays in the inventory and takes no order. `preview` reads `certificate_expires` from the pinned certificate.
+`tr_edition` is the TR-03109-1 edition the gateway is certified for, `1.1` or `2.0`. The WAN-API starts with 2.0, so a gateway on 1.1 stays in the inventory and takes no order. The BSI allows its installation until 2027-12-31, and `preview` refuses a new one after that day. Add `"tr_certificate": "BSI-K-TR-1234-2026"` to record the gateway's certificate ID. `preview` reads `certificate_expires` from the pinned certificate.
 
 Check each recipient, before/after revision, edition, fingerprint, certificate end date and pending-order count. Apply the reviewed file with a unique request ID and reason. Repeat the same command to recover its receipt after a disconnect. A conflict requires a fresh preview. Each manifest can contain up to 500 recipients and 1 MiB of JSON.
 
@@ -129,7 +137,7 @@ target/debug/gwad inventory receipt lab-install
 
 ## Place, run and inspect an order
 
-Submit binds the order to the current active revision, certificate and three-slot quarter-hour window. Add `--on-demand` for the current reading instead of a historic window, or `--state`, `--system-log` or `--calibration-log` to read the gateway itself. Run uses the committed route and checks its provisioned identity before sending. Use the ID printed by `submit` below.
+Submit binds the order to the current active revision, certificate and three-slot quarter-hour window. Add `--on-demand` for the current reading instead of a historic window, or `--state`, `--system-log` or `--calibration-log` to read the gateway itself. [Power limits](../limits/) take `--limit`. Run uses the committed route and checks its provisioned identity before sending. Use the ID printed by `submit` below.
 
 ```sh
 target/debug/gwad submit morning-order 0e5453540000000001 --window-start 0

@@ -1,68 +1,257 @@
-import { useQuery } from "@tanstack/react-query";
-import type { FormEvent } from "react";
-import { api, data } from "../api/client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import { api, DeskError, data, type Schemas } from "../api/client";
 import { useAction } from "../feedback";
-import { utc } from "../format";
+import { slot, watts } from "../format";
+import { LOOK_AGAIN } from "../queues";
 import { gatewayReturn, go, link } from "../route";
 import { useUser } from "../session";
 import {
   ActionLink,
-  Actions,
-  Back,
+  Ask,
   Button,
   Choice,
-  dispatchStates,
+  Disclosure,
   Field,
   Hex,
-  kinds,
+  ListPane,
+  Loading,
+  Note,
+  Onward,
+  Pages,
   Panel,
-  Pill,
-  states,
+  State,
   Table,
+  Time,
   Title,
 } from "../ui";
-import { Loading, Unavailable } from "./Unavailable";
+import { t } from "../words";
+import { Unavailable } from "./Unavailable";
 
-const FILTERS = ["kind", "state", "dispatch_state", "recipient", "pin", "before", "after"] as const;
+const FILTERS = [
+  "kind",
+  "state",
+  "dispatch_state",
+  "recipient",
+  "search",
+  "in_force",
+  "pin",
+  "before",
+  "after",
+] as const;
+type Row = Schemas["OrderSummary"];
 
 export function orderLink(id: string, query: URLSearchParams | Record<string, string> = {}) {
   return (
-    <a className="font-mono font-semibold" href={link(`order/${id}`, query)}>
+    <a className="num font-semibold" href={link(`order/${id}`, query)}>
       #{id}
     </a>
   );
 }
 
-export function Orders({ query }: { query: URLSearchParams }) {
-  const user = useUser();
+const aDayAgo = () => `${new Date(Date.now() - 86_400_000).toISOString().slice(0, 19)}Z`;
+
+function useOrders(query: URLSearchParams) {
   // The hash also carries navigation state (`from`); the API takes only its filters.
   const filters = Object.fromEntries(
     FILTERS.flatMap((key) => (query.has(key) ? [[key, query.get(key) ?? ""]] : [])),
   );
-  const page = useQuery({
-    queryKey: ["orders", filters],
-    queryFn: () => data(api.GET("/orders", { params: { query: filters } })),
+  return useQuery({
+    queryKey: ["orders", filters, query.has("recent")],
+    queryFn: () =>
+      data(
+        api.GET("/orders", {
+          params: {
+            query: { ...filters, ...(query.has("recent") && { settled_after: aDayAgo() }) },
+          },
+        }),
+      ),
+    refetchInterval: LOOK_AGAIN,
   });
+}
+
+/** What an order asks for, in a line: a limit's power, or a window's start. */
+function Asks({ order }: { order: Row }) {
+  const { limit, window_start: start } = order;
+  if (!limit && start == null) return null;
+  return (
+    <span className="num text-callout text-text-2">
+      {limit ? (
+        <>
+          {t.order.limits.directions[limit.direction]} ·{" "}
+          {limit.max_power_watts == null
+            ? t.order.limits.ends_by.lifted
+            : watts(limit.max_power_watts)}
+        </>
+      ) : start == null ? null : (
+        <Time at={start}>{slot(start)}</Time>
+      )}
+    </span>
+  );
+}
+
+/** A dispatcher can send it as it stands: it targets the current revision and nothing is under way. */
+const ready = (order: Row) =>
+  order.state === "pending" &&
+  !order.changed &&
+  (!order.receipt || order.receipt.state === "stopped");
+
+const wait = (seconds: number) => new Promise((done) => setTimeout(done, seconds * 1000));
+
+/** Authorize one dispatch and wait out a busy service. Returns why it did not happen. */
+async function send(order: Row): Promise<string | null> {
+  for (let tries = 1; ; tries++) {
+    try {
+      await data(
+        api.POST("/orders/{id}/dispatches", {
+          params: { path: { id: Number(order.id) } },
+          body: { after: order.receipt?.number ?? 0 },
+        }),
+      );
+      return null;
+    } catch (error) {
+      if (!(error instanceof DeskError)) return String(error);
+      // The same decision again is safe: the service answers with the receipt it already has.
+      if (tries < 4 && (error.retryAfter || error.status === 0)) {
+        await wait(Number(error.retryAfter) || 1);
+        continue;
+      }
+      return error.status === 0 ? t.order.unconfirmed : error.message;
+    }
+  }
+}
+
+interface Sent {
+  sent: number;
+  left: { id: string; why: string }[];
+}
+
+/** Dispatch several orders with one decision. Each gets its own receipt, and what failed is named. */
+function Bulk({
+  rows,
+  chosen,
+  choose,
+  onSent,
+}: {
+  rows: Row[];
+  chosen: ReadonlySet<string>;
+  choose: (ids: string[]) => void;
+  onSent: (result: Sent) => void;
+}) {
+  const client = useQueryClient();
+  const { run, pending } = useAction();
+  const picked = rows.filter((order) => chosen.has(order.id));
+  const dispatch = () =>
+    run(async () => {
+      const queue = [...picked];
+      const result: Sent = { sent: 0, left: [] };
+      const work = async () => {
+        for (let order = queue.shift(); order; order = queue.shift()) {
+          const why = await send(order);
+          if (why === null) result.sent++;
+          else result.left.push({ id: order.id, why });
+        }
+      };
+      await Promise.all([work(), work(), work(), work()]);
+      choose(result.left.map(({ id }) => id));
+      onSent(result);
+      await client.invalidateQueries();
+    });
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      {picked.length ? (
+        <Ask
+          action={t.orders.dispatchMany(picked.length)}
+          question={t.orders.askMany(picked.length)}
+          confirm={t.order.confirm}
+          pending={pending}
+          onConfirm={dispatch}
+        >
+          <p className="mb-3">{t.orders.askManyDetail}</p>
+          <ul className="grid max-h-[40vh] gap-1 overflow-y-auto">
+            {picked.map((order) => (
+              <li key={order.id} className="flex flex-wrap items-baseline gap-x-2">
+                <span className="num font-semibold">#{order.id}</span>
+                {t.kinds[order.kind]} · {order.name}
+                <Asks order={order} />
+              </li>
+            ))}
+          </ul>
+        </Ask>
+      ) : null}
+      {picked.length < rows.length ? (
+        <Button onPress={() => choose(rows.map((order) => order.id))}>
+          {t.orders.selectAll(rows.length)}
+        </Button>
+      ) : null}
+      {picked.length ? (
+        <Button look="quiet" onPress={() => choose([])}>
+          {t.orders.selectNone}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+const outcome = (order: { state: string; changed: boolean }) =>
+  order.state === "pending" && order.changed ? "changed" : order.state;
+
+/** The orders of the view an order was opened from, beside it. */
+export function OrdersPane({ current, query }: { current: string; query: URLSearchParams }) {
+  const list = new URLSearchParams(query);
+  list.delete("receipts_before");
+  const page = useOrders(list);
+  if (!page.data?.orders.length) return null;
+  return (
+    <ListPane
+      label={t.orders.pane}
+      rows={page.data.orders.map((order) => ({
+        key: order.id,
+        href: link(`order/${order.id}`, list),
+        current: order.id === current,
+        content: (
+          <>
+            <span className="flex justify-between gap-2">
+              <span className="num font-semibold">#{order.id}</span>
+              <State state={outcome(order)} />
+            </span>
+            <span className="text-callout text-text-2">
+              {t.kinds[order.kind]} · {order.name}
+            </span>
+          </>
+        ),
+      }))}
+    />
+  );
+}
+
+export function Orders({ query }: { query: URLSearchParams }) {
+  const user = useUser();
+  const page = useOrders(query);
   const { run } = useAction();
   const gateway = gatewayReturn(query);
   const unset = { before: null, after: null };
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const [result, setResult] = useState<Sent | null>(null);
+  const sendable =
+    user.writable && query.get("state") === "pending"
+      ? (page.data?.orders ?? []).filter(ready)
+      : [];
 
   const lookup = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     run(() => {
-      const value = String(form.get("query") ?? "")
-        .trim()
-        .toLowerCase();
-      if (/^#[1-9]\d*$/.test(value)) return go(link(`order/${value.slice(1)}`, query));
-      if (value && !/^[a-f0-9]{18}$/.test(value))
-        throw Error("Enter an 18-digit gateway recipient or an order ID beginning with #.");
+      const typed = String(form.get("query") ?? "").trim();
+      if (/^#[1-9]\d*$/.test(typed)) return go(link(`order/${typed.slice(1)}`, query));
+      const recipient = /^[a-fA-F0-9]{18}$/.test(typed) ? typed.toLowerCase() : "";
       go(
         link("orders", query, {
-          recipient: value,
+          recipient,
+          search: recipient ? null : typed,
           kind: String(form.get("kind") ?? ""),
           dispatch_state: String(form.get("dispatch_state") ?? ""),
-          pin: value === (query.get("recipient") ?? "") ? query.get("pin") : null,
+          pin: recipient === (query.get("recipient") ?? "") ? query.get("pin") : null,
           ...unset,
         }),
       );
@@ -78,13 +267,17 @@ export function Orders({ query }: { query: URLSearchParams }) {
   const current = query.get("state") ?? "";
   return (
     <>
-      {gateway ? <Back href={gateway}>Gateway details</Back> : null}
+      {gateway ? (
+        <Onward back href={gateway}>
+          {t.gateway.details}
+        </Onward>
+      ) : null}
       <Title
-        kicker="GWA / Operations"
+        detail={t.orders.detail}
         action={
           user.writable ? (
             <ActionLink
-              tone="primary"
+              look="primary"
               href={link(
                 "new",
                 {},
@@ -94,131 +287,169 @@ export function Orders({ query }: { query: URLSearchParams }) {
                 },
               )}
             >
-              ＋ New order
+              {t.orders.create}
             </ActionLink>
           ) : null
         }
-        detail="Gateways deliver meter values straight to their EMT; state and logs come back here."
       >
-        Orders
+        {t.orders.title}
       </Title>
+      <nav aria-label={t.orders.byState} className="tabs mb-4 flex flex-wrap gap-1">
+        {Object.entries({ "": t.orders.all, ...t.states }).map(([state, name]) => (
+          <a
+            key={state}
+            href={link("orders", query, {
+              state,
+              dispatch_state: null,
+              recent: null,
+              in_force: null,
+              ...unset,
+            })}
+            aria-current={state === current ? "page" : undefined}
+            className="inline-flex min-h-7 items-center rounded-control px-2.5 text-text-2 no-underline hover:bg-fill hover:no-underline aria-[current=page]:bg-fill-strong aria-[current=page]:font-semibold aria-[current=page]:text-text"
+          >
+            {name}
+          </a>
+        ))}
+      </nav>
       <Panel>
-        <nav
-          aria-label="Filter by status"
-          className="tabs -mx-5 mb-5 flex gap-1 overflow-x-auto border-b border-line px-5 sm:mx-0 sm:px-0"
-        >
-          {Object.entries({ "": "All orders", ...states }).map(([state, name]) => (
-            <a
-              key={state}
-              href={link("orders", query, { state, ...unset })}
-              aria-current={state === current ? "page" : undefined}
-              className="-mb-px shrink-0 border-b-2 border-transparent px-3 py-2 font-medium text-muted hover:text-ink hover:no-underline aria-[current=page]:border-accent aria-[current=page]:text-ink"
-            >
-              {name}
-            </a>
-          ))}
-        </nav>
-        <form className="mb-4 flex flex-wrap items-end gap-3" onSubmit={lookup}>
+        <form className="mb-3 flex flex-wrap items-end gap-3" onSubmit={lookup}>
           <Field
-            label="Recipient or #order ID"
+            search
+            label={t.orders.query}
             name="query"
-            placeholder="18 hex digits or #123"
-            defaultValue={query.get("recipient") ?? ""}
+            placeholder={t.orders.queryHint}
+            maxLength={256}
+            defaultValue={query.get("recipient") ?? query.get("search") ?? ""}
           />
           <Choice
-            label="Kind"
+            label={t.orders.kind}
             name="kind"
             value={query.get("kind") ?? ""}
-            options={[["", "All kinds"], ...Object.entries(kinds)]}
+            options={[["", t.orders.allKinds], ...Object.entries(t.kinds)]}
           />
           <Choice
-            label="Dispatch status"
+            label={t.orders.dispatch}
             name="dispatch_state"
             value={query.get("dispatch_state") ?? ""}
-            options={[["", "All dispatches"], ...Object.entries(dispatchStates)]}
+            options={[["", t.orders.allDispatches], ...Object.entries(t.dispatchStates)]}
           />
-          <Button type="submit">Find orders</Button>
-          {query.has("recipient") ? (
+          <Button type="submit">{t.orders.find}</Button>
+          {query.has("recipient") || query.has("search") ? (
             <ActionLink
-              tone="quiet"
-              href={link("orders", query, { recipient: null, pin: null, ...unset })}
+              look="quiet"
+              href={link("orders", query, { recipient: null, search: null, pin: null, ...unset })}
             >
-              Clear recipient
+              {t.orders.clearQuery}
             </ActionLink>
           ) : null}
         </form>
         {query.has("recipient") && !query.has("pin") ? (
-          <details className="mb-4">
-            <summary className="cursor-pointer font-medium text-accent">
-              Filter by certificate
-            </summary>
-            <form className="mt-3 flex flex-wrap items-end gap-3" onSubmit={fingerprint}>
+          <Disclosure summary={t.orders.byCertificate}>
+            <form className="flex flex-wrap items-end gap-3" onSubmit={fingerprint}>
               <Field
-                label="SHA-256 fingerprint"
+                label={t.orders.fingerprint}
                 name="pin"
                 required
                 pattern="[0-9a-fA-F]{64}"
                 minLength={64}
                 maxLength={64}
               />
-              <Button type="submit">Apply fingerprint</Button>
+              <Button type="submit">{t.orders.applyFingerprint}</Button>
             </form>
-          </details>
+          </Disclosure>
         ) : null}
         {query.has("pin") ? (
-          <p className="mb-4 text-sm">
-            Certificate <Hex>{query.get("pin") ?? ""}</Hex> ·{" "}
-            <a href={link("orders", query, { pin: null, ...unset })}>Clear certificate</a>
+          <p className="mb-3">
+            {t.orders.certificate} <Hex>{query.get("pin") ?? ""}</Hex> ·{" "}
+            <a href={link("orders", query, { pin: null, ...unset })}>{t.orders.clearCertificate}</a>
           </p>
         ) : null}
         {page.data ? (
           <>
+            {result ? (
+              <div role="status" className="mb-3">
+                {result.sent ? (
+                  <Note tone="done">{t.orders.dispatchedMany(result.sent)}</Note>
+                ) : null}
+                {result.left.length ? (
+                  <>
+                    <Note tone="critical">{t.orders.leftMany(result.left.length)}</Note>
+                    <ul className="mt-2 grid gap-1">
+                      {result.left.map(({ id, why }) => (
+                        <li key={id}>
+                          {orderLink(id, query)} {why}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            {sendable.length ? (
+              <Bulk
+                rows={sendable}
+                chosen={chosen}
+                choose={(ids) => setChosen(new Set(ids))}
+                onSent={setResult}
+              />
+            ) : null}
             <Table
-              headers={["Order", "Kind", "Outcome", "Dispatch", "Gateway", "Window start (UTC)"]}
-              empty="No orders match this view."
+              headers={t.orders.columns}
+              empty={t.orders.empty}
               rows={page.data.orders.map((order) => ({
                 key: order.id,
                 cells: [
-                  orderLink(order.id, query),
-                  <span key="k" className="whitespace-nowrap">
-                    {kinds[order.kind]}
+                  <span key="o" className="flex items-center gap-2">
+                    {sendable.includes(order) ? (
+                      <input
+                        type="checkbox"
+                        aria-label={t.orders.select(order.id)}
+                        checked={chosen.has(order.id)}
+                        onChange={(event) => {
+                          const next = new Set(chosen);
+                          if (event.target.checked) next.add(order.id);
+                          else next.delete(order.id);
+                          setChosen(next);
+                        }}
+                        className="size-4"
+                      />
+                    ) : null}
+                    {orderLink(order.id, query)}
                   </span>,
-                  <Pill
-                    key="s"
-                    state={order.state === "pending" && order.changed ? "changed" : order.state}
-                  />,
-                  order.receipt ? <Pill key="r" state={order.receipt.state} /> : "—",
+                  <span key="k" className="flex flex-col">
+                    {t.kinds[order.kind]}
+                    <Asks order={order} />
+                  </span>,
+                  <State key="s" state={outcome(order)} />,
+                  order.receipt ? <State key="r" state={order.receipt.state} /> : t.view.none,
                   <span key="g" className="flex flex-col">
-                    <span className="font-medium">{order.name}</span>
-                    <span className="text-xs text-muted">
-                      <code>{order.recipient}</code> · Rev {order.revision}
+                    {order.name}
+                    <span className="num text-callout text-text-2">
+                      {order.recipient} · {t.view.revision(order.revision)}
                     </span>
                   </span>,
-                  <span key="w" className="whitespace-nowrap">
-                    {order.window_start == null ? "—" : utc(order.window_start)}
-                  </span>,
+                  <Time key="p" at={order.created_at} />,
                 ],
               }))}
             />
-            <Actions>
-              {page.data.previous ? (
-                <ActionLink
-                  href={link("orders", query, { before: null, after: page.data.previous })}
-                >
-                  ← Newer orders
-                </ActionLink>
-              ) : null}
-              {page.data.next ? (
-                <ActionLink href={link("orders", query, { after: null, before: page.data.next })}>
-                  Older orders →
-                </ActionLink>
-              ) : null}
-              {query.has("before") || query.has("after") ? (
-                <ActionLink tone="quiet" href={link("orders", query, unset)}>
-                  First page
-                </ActionLink>
-              ) : null}
-            </Actions>
+            <Pages
+              first={
+                (query.has("before") || query.has("after")) && link("orders", query, { ...unset })
+              }
+              previous={
+                page.data.previous && [
+                  link("orders", query, { before: null, after: page.data.previous }),
+                  t.orders.newer,
+                ]
+              }
+              next={
+                page.data.next && [
+                  link("orders", query, { after: null, before: page.data.next }),
+                  t.orders.older,
+                ]
+              }
+            />
           </>
         ) : (
           <Loading />

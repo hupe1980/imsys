@@ -7,8 +7,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, Row};
 
-/// What an account may do. Neither role dispatches, supersedes or approves:
-/// those wake or change a household's gateway and stay a person's decision.
+/// What an account may do. Neither role supersedes or approves, and a submitter
+/// causes a dispatch only by placing a power limit, which cannot wait for a
+/// person. Every other dispatch stays a person's decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Viewer,

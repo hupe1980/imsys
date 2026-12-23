@@ -20,6 +20,14 @@ q = "Does the administrator see meter readings?"
 a = "No. Under BSI TR-03109-1 v2.0 §2.2.3 the gateway signs and encrypts the values for the external market participant (EMT) and delivers them directly. The administrator records only whether the gateway accepted the order."
 
 [[extra.faq]]
+q = "Can imsys limit a heat pump or wallbox under § 14a EnWG?"
+a = "Yes, in the lab. A limit order caps the power for a time, through a control box or by the gateway itself. It completes only when the gateway's system log shows that the device confirmed it, and that log entry is the evidence. WAN-API 2.0.0 has no operation for a limit, so a real gateway needs its manufacturer's."
+
+[[extra.faq]]
+q = "Until when may a TR-03109-1 v1.1 gateway be installed?"
+a = "Until 2027-12-31, by the BSI's transition rule. imsys refuses to commission a new one after that day; installed gateways stay in the directory."
+
+[[extra.faq]]
 q = "Can I build my own administrator on imsys?"
 a = "Yes. gwad uses published crates: smgw-wan for the signed wake-up, the pinned callback, orders and state reads, gwa-service for the HTTP API, MCP tools and platform tokens, and gwa-events for typed CloudEvents. Your store, workflow and screens stay yours."
 

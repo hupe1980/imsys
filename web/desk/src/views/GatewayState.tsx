@@ -10,24 +10,22 @@ import {
   Actions,
   Button,
   Choice,
+  Disclosure,
+  type Fact,
   Facts,
+  Failure,
   Field,
-  kinds,
+  Loading,
   Note,
   Panel,
-  Pill,
+  State,
   Table,
+  Time,
 } from "../ui";
+import { t } from "../words";
 import { orderLink } from "./Orders";
-import { Loading } from "./Unavailable";
 
 type Reading = Extract<Schemas["OrderKind"], "state" | "system_log" | "calibration_log">;
-
-const sources: Record<string, string> = {
-  clock: "Clock not synchronized",
-  system_log: "System log",
-  calibration_log: "Calibration log",
-};
 
 /** Place an order that reads the gateway and dispatch it: one decision, one click. */
 function Read({
@@ -47,7 +45,7 @@ function Read({
   const { announce } = useFeedback();
   const read = () =>
     run(async () => {
-      const draft = draftReference(recipient, revision, 0, kind);
+      const draft = draftReference(recipient, revision, kind, 0);
       const order = await data(
         api.POST("/orders", {
           body: { client_reference: draft.reference, recipient, revision, kind },
@@ -55,7 +53,7 @@ function Read({
         }),
       );
       draft.done();
-      let notice = `${kinds[kind]} order #${order.id} dispatched`;
+      let notice = t.state.dispatched(t.kinds[kind], order.id);
       try {
         await data(
           api.POST("/orders/{id}/dispatches", {
@@ -65,13 +63,13 @@ function Read({
         );
       } catch (error) {
         // The order exists, and its page offers the dispatch again.
-        notice = `Order #${order.id} placed, not dispatched. ${error instanceof Error ? error.message : ""}`;
+        notice = t.state.placedOnly(order.id, error instanceof Error ? error.message : "");
       }
       go(link(`order/${order.id}`, { recipient, from: `gateway/${recipient}` }));
       announce(notice);
     });
   return (
-    <Button {...(primary ? { tone: "primary" } : {})} pending={pending} onPress={read}>
+    <Button {...(primary ? { look: "primary" } : {})} pending={pending} onPress={read}>
       {children}
     </Button>
   );
@@ -92,49 +90,49 @@ function Alarms({ alarms, reload }: { alarms: Schemas["Alarm"][]; reload: () => 
         }),
       );
       reload();
-      announce("Alarm acknowledged");
+      announce(t.alarms.closed);
     });
   };
   return (
-    <Panel title="Alarms">
+    <Panel title={t.alarms.title}>
       <Table
-        headers={["Alarm", "Occurred", "Status"]}
-        empty=""
+        headers={t.alarms.columns}
+        empty={t.view.none}
         rows={alarms.map((alarm) => ({
           key: alarm.id,
           cells: [
             <span key="a" className="flex flex-col">
-              <strong>{sources[alarm.source]}</strong>
+              <strong className="font-semibold">{t.alarms.sources[alarm.source]}</strong>
               {alarm.code ? (
-                <span className="text-muted">
-                  <code>{alarm.code}</code> · entry {alarm.sequence}
-                </span>
+                <span className="text-text-2">{t.alarms.entry(alarm.code, alarm.sequence)}</span>
               ) : null}
             </span>,
-            instant(alarm.occurred_at),
+            <Time key="t" at={alarm.occurred_at} />,
             alarm.acknowledged_at ? (
-              <span key="s" className="flex flex-col items-start gap-1">
-                <Pill state="acknowledged" />
-                <span className="text-muted">
-                  {alarm.acknowledged_by}, {instant(alarm.acknowledged_at)}
+              <span key="s" className="flex flex-col items-start">
+                <State state="acknowledged" />
+                <span className="text-text-2">
+                  {t.alarms.by(alarm.acknowledged_by ?? "", instant(alarm.acknowledged_at))}
                 </span>
-                {alarm.note ? <span>{alarm.note}</span> : null}
+                {alarm.note}
               </span>
-            ) : user.writable ? (
-              <details key="s">
-                <summary className="cursor-pointer font-medium text-accent">Acknowledge</summary>
-                <form
-                  className="mt-3 flex flex-col items-start gap-3"
-                  onSubmit={(event) => acknowledge(event, alarm.id)}
-                >
-                  <Field label="What was done" name="note" required maxLength={256} />
-                  <Button type="submit" pending={pending}>
-                    Close alarm
-                  </Button>
-                </form>
-              </details>
             ) : (
-              <Pill key="s" state="alarm" />
+              <div key="s">
+                <State state="alarm" />
+                {user.writable ? (
+                  <Disclosure summary={t.alarms.acknowledge}>
+                    <form
+                      className="flex flex-col items-start gap-3"
+                      onSubmit={(event) => acknowledge(event, alarm.id)}
+                    >
+                      <Field label={t.alarms.done} name="note" required maxLength={256} />
+                      <Button type="submit" pending={pending}>
+                        {t.alarms.close}
+                      </Button>
+                    </form>
+                  </Disclosure>
+                ) : null}
+              </div>
             ),
           ],
         }))}
@@ -164,37 +162,28 @@ function Log({ recipient }: { recipient: string }) {
   };
   const entries = page.data?.entries ?? [];
   return (
-    <Panel title="Logs">
-      <form className="mb-4 flex flex-wrap items-end gap-3" onSubmit={find}>
+    <Panel title={t.log.title}>
+      <form className="mb-3 flex flex-wrap items-end gap-3" onSubmit={find}>
         <Choice
-          label="Log"
+          label={t.log.log}
           name="log"
           value={view.log}
           options={[
-            ["system", "System log"],
-            ["calibration", "Calibration log"],
+            ["system", t.kinds.system_log],
+            ["calibration", t.kinds.calibration_log],
           ]}
         />
-        <Field
-          label="Event code or argument"
-          name="search"
-          maxLength={256}
-          placeholder="For example FNN.16004"
-        />
-        <Button type="submit">Search log</Button>
+        <Field label={t.log.search} name="search" maxLength={256} placeholder={t.log.hint} />
+        <Button type="submit">{t.log.submit}</Button>
       </form>
       {page.error ? (
-        <p>{page.error.message}</p>
+        <Failure error={page.error} retry={() => page.refetch()} />
       ) : !page.data ? (
         <Loading />
       ) : (
         <Table
-          headers={["Entry", "Time (UTC)", "Event", "Arguments"]}
-          empty={
-            view.search
-              ? "No entries match this search."
-              : "Nothing fetched yet. Fetch the log to fill this view."
-          }
+          headers={t.log.columns}
+          empty={view.search ? t.log.noMatch : t.log.empty}
           rows={entries.map((entry, n) => {
             const older = entries[n + 1];
             // The gateway numbers its entries without gaps, so a jump is lost history.
@@ -203,21 +192,14 @@ function Log({ recipient }: { recipient: string }) {
               key: String(entry.sequence),
               cells: [
                 <span key="n" className="flex flex-col">
-                  <span className="font-mono">{entry.sequence}</span>
+                  {entry.sequence}
                   {missing > 0 ? (
-                    <span className="text-xs text-warn">
-                      {missing} older {missing === 1 ? "entry" : "entries"} lost
-                    </span>
+                    <span className="text-callout text-critical">{t.log.lost(missing)}</span>
                   ) : null}
                 </span>,
-                <span key="t" className="whitespace-nowrap">
-                  {instant(entry.at)}
-                </span>,
-                <span key="c">
-                  <code>{entry.code}</code>
-                  {entry.repetitions ? ` × ${entry.repetitions}` : ""}
-                </span>,
-                entry.arguments.length ? entry.arguments.join(", ") : "—",
+                <Time key="t" at={entry.at} />,
+                `${entry.code}${entry.repetitions ? ` × ${entry.repetitions}` : ""}`,
+                entry.arguments.length ? entry.arguments.join(", ") : t.view.none,
               ],
             };
           })}
@@ -225,13 +207,13 @@ function Log({ recipient }: { recipient: string }) {
       )}
       <Actions>
         {view.before ? (
-          <Button tone="quiet" onPress={() => setView({ log: view.log, search: view.search })}>
-            Newest entries
+          <Button look="quiet" onPress={() => setView({ log: view.log, search: view.search })}>
+            {t.log.newest}
           </Button>
         ) : null}
         {page.data?.next ? (
           <Button onPress={() => setView({ ...view, before: page.data?.next ?? 0 })}>
-            Older entries →
+            {t.log.older}
           </Button>
         ) : null}
       </Actions>
@@ -244,10 +226,13 @@ export function GatewayState({
   recipient,
   revision,
   orders,
+  children,
 }: {
   recipient: string;
   revision: number;
   orders: boolean;
+  /** What stands between the state and the logs. */
+  children: ReactNode;
 }) {
   const user = useUser();
   const view = useQuery({
@@ -255,85 +240,100 @@ export function GatewayState({
     queryFn: () =>
       data(api.GET("/gateways/{recipient}/state", { params: { path: { recipient } } })),
   });
-  if (view.error) return <Panel title="Gateway state">{view.error.message}</Panel>;
-  if (!view.data) return <Loading />;
-  const { state: s, read_at, last_contact, order, alarms, identification } = view.data;
-  const skew = s && read_at ? drift(s.clock.current_time, read_at) : null;
   const can = user.writable && orders;
+  const { state: s, read_at, last_contact, order, alarms, identification } = view.data ?? {};
   return (
     <>
+      {alarms?.length ? <Alarms alarms={alarms} reload={() => view.refetch()} /> : null}
       <Panel
-        title="Gateway state"
-        aside={read_at ? <span className="text-sm text-muted">Read {instant(read_at)}</span> : null}
+        title={t.state.title}
+        aside={
+          read_at ? <span className="text-text-2">{t.state.read(instant(read_at))}</span> : null
+        }
       >
-        <Facts
-          items={[
-            ["Identification", <code key="i">{identification}</code>],
-            ["Last contact", last_contact ? instant(last_contact) : "Never answered an order"],
-            ...((s
-              ? [
-                  [
-                    "Clock",
-                    <span key="c" className="flex flex-wrap items-center gap-2">
-                      <Pill state={s.clock.synchronized ? "synchronized" : "unsynchronized"} />
-                      <span className="text-muted">
-                        {skew ? `${skew} when read` : null}
-                        {s.clock.last_sync
-                          ? `, last synchronized ${instant(s.clock.last_sync)}`
-                          : ""}
-                      </span>
-                    </span>,
-                  ],
-                  ["Firmware", `${s.manufacturer} ${s.firmware}`],
-                  ["Firmware update", s.firmware_update],
-                  [
-                    "Security module",
-                    `Root keys ${s.security_module.root_certificates.join(", ") || "none"}; administrator keys ${s.security_module.administrator_keys.join(", ") || "none"}`,
-                  ],
-                  [
-                    "Visible meters",
-                    s.meters?.length ? (
-                      <span key="m" className="flex flex-col">
-                        {s.meters.map((meter) => (
-                          <span key={meter.identification}>
-                            <code>{meter.identification}</code>{" "}
-                            <span className="text-muted">seen {instant(meter.last_seen)}</span>
-                          </span>
-                        ))}
-                      </span>
-                    ) : s.meters ? (
-                      "None"
-                    ) : (
-                      "Erased with the household"
-                    ),
-                  ],
-                  ["Read by order", orderLink(order ?? "")],
-                ]
-              : []) as [string, ReactNode][]),
-          ]}
-        />
-        {s ? null : <Note>This gateway has not reported its state yet.</Note>}
+        {view.error ? (
+          <Failure error={view.error} retry={() => view.refetch()} />
+        ) : !view.data ? (
+          <Loading />
+        ) : (
+          <Facts
+            items={[
+              [t.state.identification, identification],
+              [
+                t.state.lastContact,
+                last_contact ? <Time key="l" at={last_contact} /> : t.state.neverAnswered,
+              ],
+              ...(s ? reported(s, read_at ?? null, order ?? null) : []),
+            ]}
+          />
+        )}
+        {view.data && !s ? <Note>{t.state.unread}</Note> : null}
         <Actions>
           {can ? (
             <>
               <Read recipient={recipient} revision={revision} kind="state" primary>
-                Refresh state
+                {t.state.refresh}
               </Read>
               <Read recipient={recipient} revision={revision} kind="system_log">
-                Fetch system log
+                {t.state.fetchSystem}
               </Read>
               <Read recipient={recipient} revision={revision} kind="calibration_log">
-                Fetch calibration log
+                {t.state.fetchCalibration}
               </Read>
             </>
           ) : null}
-          <ActionLink tone="quiet" href={link("orders", { recipient, kind: "state" })}>
-            Earlier state orders
+          <ActionLink look="quiet" href={link("orders", { recipient, kind: "state" })}>
+            {t.state.earlier}
           </ActionLink>
         </Actions>
       </Panel>
-      {alarms.length ? <Alarms alarms={alarms} reload={() => view.refetch()} /> : null}
+      {children}
       <Log recipient={recipient} />
     </>
   );
+}
+
+function reported(
+  s: Schemas["ReportedState"],
+  read_at: string | null,
+  order: string | null,
+): Fact[] {
+  const { root_certificates: roots, administrator_keys: administrators } = s.security_module;
+  return [
+    [
+      t.state.clock,
+      <span key="c" className="flex flex-wrap items-center gap-2">
+        <State state={s.clock.synchronized ? "synchronized" : "unsynchronized"} />
+        <span className="text-text-2">
+          {[
+            read_at && t.state.whenRead(drift(s.clock.current_time, read_at)),
+            s.clock.last_sync && t.state.lastSync(instant(s.clock.last_sync)),
+          ]
+            .filter(Boolean)
+            .join(", ")}
+        </span>
+      </span>,
+    ],
+    [t.state.firmware, `${s.manufacturer} ${s.firmware}`],
+    [t.state.update, s.firmware_update],
+    [t.state.securityModule, t.state.keys(roots.join(", "), administrators.join(", "))],
+    [
+      t.state.meters,
+      s.meters?.length ? (
+        <ul key="m">
+          {s.meters.map((meter) => (
+            <li key={meter.identification}>
+              {meter.identification}{" "}
+              <span className="text-text-2">{t.state.seen(instant(meter.last_seen))}</span>
+            </li>
+          ))}
+        </ul>
+      ) : s.meters ? (
+        t.state.noMeters
+      ) : (
+        t.state.erased
+      ),
+    ],
+    [t.state.readBy, order ? orderLink(order) : t.view.none],
+  ];
 }

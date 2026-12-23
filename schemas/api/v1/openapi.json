@@ -3,8 +3,8 @@
   "info": {
     "title": "imsys gateway administration desk",
     "version": "1",
-    "summary": "Order smart meter gateways to deliver to their EMT, read their state and logs, and follow the outcome.",
-    "description": "The REST API of `gwad`, the operator desk of a smart meter gateway administrator. A consumer submits an order for a commissioned gateway with its own `client_reference`, and an employee with the dispatcher role dispatches it. A delivery's outcome arrives as a signed CloudEvent carrying the same reference; a state order changes what `getGatewayState` and `de.imsys.gateway.state.changed` report (see https://hupe1980.github.io/imsys/guide/events/). Events come as webhooks, or from `listEvents`.\n\n**No values.** The gateway sends the readings, signed and encrypted, to the external market participant (EMT) its processing profile names. The administrator never receives, stores or shows them (TR-03109-1 v2.0 §2.2.3); an order records only the gateway's answer.\n\n**Idempotency.** `submitOrder` takes `client_reference` in the body and the same value in `Idempotency-Key` (conventions REF-1 to REF-5). A repeat with the same content returns the original order with `201`. The same reference with other content is refused with `422`, a missing or differing header with `400`, a repeat that cannot wait for the first with `409`. References belong to the authenticated employee and are remembered as long as the order exists; orders are never deleted, so the window exceeds 30 days.\n\n**Errors** are RFC 9457 problem details.\n\n**Agents.** Read operations declare `x-mcp` with level `read`. Submitting, dispatching, superseding, acknowledging and the event feed declare none and are not exposed to an agent (AUT-1, AUT-3). The desk runs no model.",
+    "summary": "Order smart meter gateways to deliver to their EMT, limit a controllable device with evidence, read gateway state and logs, and follow the outcome.",
+    "description": "The REST API of `gwad`, the operator desk of a smart meter gateway administrator. A consumer submits an order for a commissioned gateway with its own `client_reference`, and an employee with the dispatcher role dispatches it. A platform account's `limit` order is dispatched at once. A delivery's outcome arrives as a signed CloudEvent carrying the same reference; a limit's outcome and end arrive the same way; a state order changes what `getGatewayState` and `de.imsys.gateway.state.changed` report (see https://hupe1980.github.io/imsys/guide/events/). Events come as webhooks, or from `listEvents`.\n\n**No values.** The gateway sends the readings, signed and encrypted, to the external market participant (EMT) its processing profile names. The administrator never receives, stores or shows them (TR-03109-1 v2.0 §2.2.3); an order records only the gateway's answer.\n\n**Idempotency.** `submitOrder` takes `client_reference` in the body and the same value in `Idempotency-Key` (conventions REF-1 to REF-5). A repeat with the same content returns the original order with `201`. The same reference with other content is refused with `422`, a missing or differing header with `400`, a repeat that cannot wait for the first with `409`. References belong to the authenticated employee and are remembered as long as the order exists; orders are never deleted, so the window exceeds 30 days.\n\n**Errors** are RFC 9457 problem details.\n\n**Agents.** Read operations declare `x-mcp` with level `read`. Submitting, dispatching, superseding, acknowledging and the event feed declare none and are not exposed to an agent (AUT-1, AUT-3). The desk runs no model.",
     "license": {
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
@@ -79,10 +79,11 @@
           {
             "name": "dispatch_state",
             "in": "query",
-            "description": "The latest receipt's state.",
+            "description": "The latest receipt's state; `none` finds orders nobody has dispatched.",
             "schema": {
               "type": "string",
               "enum": [
+                "none",
                 "queued",
                 "running",
                 "retry_wait",
@@ -107,6 +108,33 @@
             "schema": {
               "type": "string",
               "pattern": "^[0-9a-fA-F]{64}$"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Exactly this client reference or metering point.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "settled_after",
+            "in": "query",
+            "description": "Only orders that stopped being pending at or after this instant.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "in_force",
+            "in": "query",
+            "description": "With `true`: only confirmed power limits that still hold.",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -155,15 +183,15 @@
             "$ref": "#/components/responses/Timeout"
           }
         },
-        "description": "Orders the caller may see, newest first, 50 per page. Filter by `kind`, by `state`, by the latest receipt's `dispatch_state`, or by gateway `recipient`. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts."
+        "description": "Orders the caller may see, newest first, 50 per page. Filter by `kind`, by `state`, by the latest receipt's `dispatch_state`, by gateway `recipient`, or by `search` for a client reference or metering point. Pass `next` as `before` for older orders. Call `get_order` for an order's outcome, receipts and attempts."
       },
       "post": {
         "operationId": "submitOrder",
         "tags": [
           "orders"
         ],
-        "summary": "Order a commissioned gateway to deliver or to report its state",
-        "description": "Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. A gateway below TR-03109-1 v2.0 has no WAN-API and takes no order (`409`). The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; dispatch stays with people.",
+        "summary": "Order a commissioned gateway to deliver, to report its state or to limit its device",
+        "description": "Binds the gateway's current active revision. A `historic` order exports the three quarter-hours from `window_start`; an `on_demand` order delivers the current reading. The gateway sends the readings to its EMT. `state`, `system_log` and `calibration_log` orders read the gateway itself and take no `window_start`. A gateway below TR-03109-1 v2.0 has no WAN-API and takes no order (`409`). A `limit` order needs a recorded control path at the site (`409`). The order stays pending until a dispatcher dispatches it. A platform account with the submitter role may place orders; its `limit` order is dispatched at once, every other dispatch stays with people. After `429` or `503` repeat a limit with the same reference: the stored order is then dispatched.",
         "x-idempotency": {
           "header": "Idempotency-Key",
           "body": "client_reference",
@@ -225,7 +253,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The gateway's revision changed it was retired or it has no WAN-API, or an identical request is still being processed (with `Retry-After`)",
+            "description": "The gateway's revision changed, it was retired, it has no WAN-API or its site no control path, or an identical request is still being processed (with `Retry-After`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -238,7 +266,7 @@
             "$ref": "#/components/responses/TooLarge"
           },
           "422": {
-            "description": "This `client_reference` already names an order of another gateway, revision, kind or window",
+            "description": "This `client_reference` already names an order of another gateway, revision, kind, window or limit",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -257,6 +285,44 @@
             "$ref": "#/components/responses/Timeout"
           }
         }
+      }
+    },
+    "/queues": {
+      "get": {
+        "operationId": "getQueues",
+        "tags": [
+          "desk"
+        ],
+        "summary": "Count what waits for a person in the employee's assignments",
+        "x-mcp": {
+          "tool": "get_queues",
+          "level": "read"
+        },
+        "responses": {
+          "200": {
+            "description": "The counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Queues"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/Busy"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/Timeout"
+          }
+        },
+        "description": "How many orders wait for dispatch, stopped or failed, how many power limits hold, and how many gateways have an alarm, an invalid clock, no contact or an expiring certificate. Call `list_orders` or `list_gateways` with the filters each count names."
       }
     },
     "/orders/{id}": {
@@ -585,7 +651,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "A gateway name or recipient.",
+            "description": "The start of a gateway name, or exactly a recipient, metering point or controllable unit.",
             "schema": {
               "type": "string",
               "maxLength": 256
@@ -687,7 +753,7 @@
             "$ref": "#/components/responses/Timeout"
           }
         },
-        "description": "Gateways the caller may see, ordered by name, 50 per page, with their TR edition, certificate end date, last contact, clock, firmware and open alarms. `search` matches the start of a name or an exact recipient; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported."
+        "description": "Gateways the caller may see, ordered by name, 50 per page, with their TR edition, certificate end date, last contact, clock, firmware and open alarms. `search` matches the start of a name, or exactly a recipient, metering point or controllable unit; the health filters combine. Pass `next` as `after` for the next page. Call `get_gateway` for history and installation, `get_gateway_state` for everything a gateway last reported."
       }
     },
     "/gateways/{recipient}": {
@@ -1170,7 +1236,7 @@
         }
       },
       "Unavailable": {
-        "description": "The database is unavailable or the order is busy; repeat after `Retry-After`",
+        "description": "The database is unavailable, the order is busy or a limit cannot be sent yet; repeat after `Retry-After`",
         "content": {
           "application/problem+json": {
             "schema": {
@@ -1270,6 +1336,10 @@
             "multipleOf": 900,
             "maximum": 253402298100,
             "description": "Start of the first quarter-hour, in Unix seconds. Required for `historic` and `on_demand`, refused for the other kinds."
+          },
+          "limit": {
+            "$ref": "#/components/schemas/NewLimit",
+            "description": "Required for `limit`, refused for the other kinds."
           }
         }
       },
@@ -1316,9 +1386,10 @@
           "on_demand",
           "state",
           "system_log",
-          "calibration_log"
+          "calibration_log",
+          "limit"
         ],
-        "description": "Deliveries to the EMT: `historic` exports three quarter-hours from the profile history (FA.DoReqExportHistoricMeterReadings), `on_demand` sends the current reading (FA.DoOnDemandDelivery). Reads by the administrator: `state` (device, clock, security module, firmware update, visible meters), `system_log` and `calibration_log` (entries newer than the desk holds). No kind reads the consumer log or a meter value."
+        "description": "Deliveries to the EMT: `historic` exports three quarter-hours from the profile history (FA.DoReqExportHistoricMeterReadings), `on_demand` sends the current reading (FA.DoOnDemandDelivery). Reads by the administrator: `state` (device, clock, security module, firmware update, visible meters), `system_log` and `calibration_log` (entries newer than the desk holds). No kind reads the consumer log or a meter value. `limit` caps or lifts the power of the device behind the gateway (§ 14a EnWG, § 9 EEG) and completes only when the gateway's system log shows that the device confirmed it."
       },
       "Order": {
         "type": "object",
@@ -1333,7 +1404,9 @@
           "revision",
           "created_by",
           "created_by_id",
-          "erased"
+          "erased",
+          "limit",
+          "created_at"
         ],
         "properties": {
           "id": {
@@ -1349,7 +1422,7 @@
               "failed",
               "superseded"
             ],
-            "description": "`accepted`: the gateway took a delivery and sends to its EMT. `completed`: the desk holds what it read. `failed`: the gateway refused; `failure` and `refusal` say why."
+            "description": "`accepted`: the gateway took a delivery and sends to its EMT. `completed`: the desk holds what it read, or the device confirmed the limit. `failed`: `failure` says why, `refusal` what the gateway answered."
           },
           "recipient": {
             "type": "string",
@@ -1439,14 +1512,37 @@
             "type": "string",
             "enum": [
               "meter_unavailable",
-              "refused"
+              "refused",
+              "gateway_refused",
+              "device_refused",
+              "unanswered",
+              "undelivered"
             ],
-            "description": "With state `failed`: `meter_unavailable` when the gateway could not read its meter, otherwise `refused`."
+            "description": "With state `failed`. A delivery or read: `meter_unavailable` when the gateway could not read its meter, otherwise `refused`. A limit: the gateway or the device refused it, the device did not answer, or the dispatch ended without evidence that the limit reached the device (`undelivered`)."
           },
           "refusal": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^[A-Za-z0-9]{1,8}\\.[0-9]{1,10}\\.[0-9]{1,10}$",
-            "description": "With state `failed`: the gateway's cor:error as VENDOR.EVENT.SUB, for example FNN.16004.1."
+            "description": "With state `failed`: the gateway's cor:error as VENDOR.EVENT.SUB, for example FNN.16004.1. Null for an undelivered limit."
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Limit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With kind `limit`."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the order was placed, in Unix seconds."
           }
         }
       },
@@ -1554,7 +1650,9 @@
           "revision",
           "changed",
           "name",
-          "receipt"
+          "receipt",
+          "limit",
+          "created_at"
         ],
         "properties": {
           "id": {
@@ -1619,6 +1717,49 @@
                 "type": "null"
               }
             ]
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "direction",
+                  "max_power_watts",
+                  "test"
+                ],
+                "properties": {
+                  "direction": {
+                    "type": "string",
+                    "enum": [
+                      "consumption",
+                      "production"
+                    ]
+                  },
+                  "max_power_watts": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "format": "int64",
+                    "minimum": 0,
+                    "maximum": 100000000
+                  },
+                  "test": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With kind `limit`."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the order was placed, in Unix seconds."
           }
         }
       },
@@ -1720,7 +1861,7 @@
               "string",
               "null"
             ],
-            "description": "Why a receipt stopped: `target_changed`, `authority_changed`, `expired`, `invalid_answer` (a read the desk could not accept; it stored nothing), …"
+            "description": "Why a receipt stopped: `target_changed`, `authority_changed`, `expired`, `overtaken` (a later limit was sent, or the household was erased), `invalid_answer` (an answer the desk could not accept; it stored nothing), …"
           },
           "monitor": {
             "type": "string",
@@ -1745,7 +1886,8 @@
           "last_contact",
           "clock_synchronized",
           "firmware",
-          "open_alarms"
+          "open_alarms",
+          "tr_certificate"
         ],
         "properties": {
           "recipient": {
@@ -1800,6 +1942,14 @@
           "open_alarms": {
             "type": "integer",
             "minimum": 0
+          },
+          "tr_certificate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^BSI-K-TR-[0-9]{4}-[0-9]{4}$",
+            "description": "The gateway's BSI certificate ID for TR-03109-1, when the manifest names it."
           }
         }
       },
@@ -1838,7 +1988,8 @@
           "tr_edition",
           "certificate_expires",
           "history",
-          "installation"
+          "installation",
+          "tr_certificate"
         ],
         "properties": {
           "name": {
@@ -1897,7 +2048,8 @@
                     "actor",
                     "reason",
                     "receipt",
-                    "at"
+                    "at",
+                    "tr_certificate"
                   ],
                   "properties": {
                     "revision": {
@@ -1937,6 +2089,14 @@
                     },
                     "at": {
                       "type": "string"
+                    },
+                    "tr_certificate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^BSI-K-TR-[0-9]{4}-[0-9]{4}$",
+                      "description": "The gateway's BSI certificate ID for TR-03109-1, when the manifest names it."
                     }
                   }
                 }
@@ -1956,7 +2116,10 @@
                 "additionalProperties": false,
                 "required": [
                   "metering_point",
-                  "units"
+                  "units",
+                  "control_path",
+                  "relay_contacts",
+                  "zero_feed_in_since"
                 ],
                 "properties": {
                   "metering_point": {
@@ -1967,6 +2130,30 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "control_path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "box",
+                      "direct",
+                      null
+                    ],
+                    "description": "`box`: a certified control box. `direct`: the gateway drives the device itself. Null: nothing at this site can be limited."
+                  },
+                  "relay_contacts": {
+                    "type": "boolean",
+                    "description": "The control box switches by relay contacts and takes no exact power."
+                  },
+                  "zero_feed_in_since": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date",
+                    "description": "The day the plant operator declared zero feed-in; such a site needs no control box (§ 29(5) MsbG)."
                   }
                 }
               },
@@ -1974,6 +2161,14 @@
                 "type": "null"
               }
             ]
+          },
+          "tr_certificate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^BSI-K-TR-[0-9]{4}-[0-9]{4}$",
+            "description": "The gateway's BSI certificate ID for TR-03109-1, when the manifest names it."
           }
         }
       },
@@ -2000,7 +2195,7 @@
               "user",
               "service_account"
             ],
-            "description": "`service_account` for a platform account: it reads, and with `writable` places orders, but never dispatches or supersedes."
+            "description": "`service_account` for a platform account: it reads, and with `writable` places orders. Of these only `limit` orders are dispatched, at once; it never supersedes."
           },
           "writable": {
             "type": "boolean",
@@ -2380,6 +2575,244 @@
               "null"
             ],
             "description": "Pass as `cursor` next time. Null only when there has been no event yet."
+          }
+        }
+      },
+      "NewLimit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "direction"
+        ],
+        "description": "A cap for a time, or with neither power nor duration the lift of the cap in that direction.",
+        "dependentRequired": {
+          "max_power_watts": [
+            "duration_seconds"
+          ],
+          "duration_seconds": [
+            "max_power_watts"
+          ]
+        },
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "consumption",
+              "production"
+            ],
+            "description": "`consumption` limits what the device draws (§ 14a EnWG), `production` what it feeds in (§ 9 EEG)."
+          },
+          "max_power_watts": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 100000000
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 60,
+            "maximum": 86400,
+            "description": "From the device's confirmation; the limit then ends by itself.",
+            "multipleOf": 60
+          },
+          "test": {
+            "type": "boolean",
+            "default": false,
+            "description": "Tests the control path. The dated result is `de.imsys.gateway.control-path.tested`."
+          }
+        }
+      },
+      "Limit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "direction",
+          "max_power_watts",
+          "duration_seconds",
+          "test",
+          "control_path",
+          "sent_at",
+          "sent_sequence",
+          "answered_at",
+          "answered_sequence",
+          "ends_at",
+          "ended_at",
+          "end_reason"
+        ],
+        "description": "A limit and its evidence from the gateway's system log. Times are Unix seconds by the gateway's clock.",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "consumption",
+              "production"
+            ]
+          },
+          "max_power_watts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 100000000,
+            "description": "Null when the order lifts the cap."
+          },
+          "duration_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 60,
+            "maximum": 86400,
+            "multipleOf": 60
+          },
+          "test": {
+            "type": "boolean"
+          },
+          "control_path": {
+            "type": "string",
+            "enum": [
+              "box",
+              "direct"
+            ],
+            "description": "`box`: a certified control box. `direct`: the gateway drives the device itself."
+          },
+          "sent_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the gateway passed the limit to the device (log event BSI.12020)."
+          },
+          "sent_sequence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The log entry's `sequence`."
+          },
+          "answered_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the device confirmed or refused (BSI.12021)."
+          },
+          "answered_sequence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The log entry's `sequence`."
+          },
+          "ends_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When a confirmed cap runs out."
+          },
+          "ended_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it ended; null while it holds."
+          },
+          "end_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "expired",
+              "replaced",
+              "lifted",
+              null
+            ],
+            "description": "`expired` is computed from the duration: the gateway logs no expiry."
+          }
+        }
+      },
+      "Queues": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "What waits for a person, each up to 1000; 1000 means at least that many. Each count is the length of the list its filters give.",
+        "required": [
+          "to_dispatch",
+          "stopped",
+          "failed",
+          "in_force",
+          "alarm",
+          "clock",
+          "silent",
+          "certificate"
+        ],
+        "properties": {
+          "to_dispatch": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Orders nobody has dispatched: `state=pending`, `dispatch_state=none`."
+          },
+          "stopped": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Orders whose dispatch stopped: `state=pending`, `dispatch_state=stopped`."
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Orders that failed in the last 24 hours: `state=failed`, `settled_after`."
+          },
+          "in_force": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Power limits that hold now: `in_force=true`."
+          },
+          "alarm": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Gateways with an open alarm: `alarm=open`."
+          },
+          "clock": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Gateways with an invalid clock: `clock=unsynchronized`."
+          },
+          "silent": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Active gateways without contact for 24 hours: `contact_before`."
+          },
+          "certificate": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Active gateways whose certificate ends within 90 days: `certificate_before`."
           }
         }
       }

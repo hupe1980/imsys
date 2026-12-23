@@ -9,7 +9,8 @@ pub struct Operator {
     pub writable: bool,
     pub label: String,
     pub has_scope: bool,
-    /// A platform's account: it may place orders and read, never decide.
+    /// A platform's account: it reads and places orders. Only its own limits
+    /// are dispatched without a person.
     pub account: bool,
     digest: Vec<u8>,
 }
@@ -143,12 +144,14 @@ pub(super) async fn lock_grant(db: &mut PgConnection, digest: &[u8]) -> Result<O
     .await?)
 }
 
-/// Order a reservation against changes to the original employee's grant.
+/// Order a reservation against changes to the original employee's grant. An
+/// account's grant covers only a limit it placed itself (`own_limit`).
 pub(super) async fn authorize_issuance(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     employee: &str,
     issuance_id: i64,
     gateway: i64,
+    own_limit: bool,
 ) -> Result<bool> {
     // Principal before operator, like every grant change: the claim later records
     // its attempt, whose foreign key share-locks the principal. Taking it last
@@ -159,7 +162,7 @@ pub(super) async fn authorize_issuance(
         .await?;
     Ok(sqlx::query(
         "SELECT FROM gwad.operators o JOIN gwad.gateways g ON g.id=$3
-         JOIN gwad.principals p ON p.employee=o.employee AND p.kind='employee'
+         JOIN gwad.principals p ON p.employee=o.employee AND (p.kind='employee' OR $4)
          WHERE o.employee=$1 AND o.issuance_id=$2 AND o.writable AND o.expires_at>clock_timestamp()
          AND (o.all_gateways OR EXISTS(SELECT FROM gwad.assignments a
              WHERE a.employee=o.employee AND a.recipient=g.recipient)) FOR SHARE OF o",
@@ -167,13 +170,15 @@ pub(super) async fn authorize_issuance(
     .bind(employee)
     .bind(issuance_id)
     .bind(gateway)
+    .bind(own_limit)
     .fetch_optional(&mut **tx)
     .await?
     .is_some())
 }
 
 /// Order each mutation against revocation/rotation without keeping a grant locked during network I/O.
-/// A decision (dispatch, supersede) needs a person; an account may only place orders.
+/// A decision (dispatch, supersede) needs a person; an account may only place
+/// orders, and `receipts::admit` lets its own limits through.
 pub(super) async fn authorize_write(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     credential: Option<&[u8]>,

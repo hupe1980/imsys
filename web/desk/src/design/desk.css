@@ -1,0 +1,23 @@
+/* The desk's additions to the stack's tokens, which it never redefines. */
+@import "tailwindcss" source(none);
+@import "./stack.css";
+@source "../**/*.{ts,tsx}";
+@source not "../**/*.test.*";
+@source not "../Gallery.tsx";
+
+@theme inline {
+  /* The edge of a field: 3:1 against its surface (WCAG 1.4.11), stronger under more contrast. */
+  --color-edge: color-mix(in srgb, var(--text-2) 72%, transparent);
+  /* A hover fades on the stack's fade, so reduced motion stills every transition at once. */
+  --default-transition-duration: var(--dur-fade);
+  --default-transition-timing-function: var(--ease-out);
+  /* Nothing shows while a view loads for less than this; then a skeleton in its shape. */
+  --animate-later: later var(--dur-fade) var(--ease-out) 300ms both;
+
+  @keyframes later {
+    from {
+      visibility: hidden;
+      opacity: 0;
+    }
+  }
+}

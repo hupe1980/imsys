@@ -64,6 +64,10 @@ pub(crate) const DELIVERY_ACCEPTED: Type = own(gwa_events::DELIVERY_ACCEPTED);
 pub(crate) const DELIVERY_FAILED: Type = own(gwa_events::DELIVERY_FAILED);
 pub(crate) const DELIVERY_SUPERSEDED: Type = own(gwa_events::DELIVERY_SUPERSEDED);
 pub(crate) const ALARM_RAISED: Type = own(gwa_events::ALARM_RAISED);
+pub(crate) const LIMIT_CONFIRMED: Type = own(gwa_events::LIMIT_CONFIRMED);
+pub(crate) const LIMIT_FAILED: Type = own(gwa_events::LIMIT_FAILED);
+pub(crate) const LIMIT_ENDED: Type = own(gwa_events::LIMIT_ENDED);
+pub(crate) const CONTROL_PATH_TESTED: Type = own(gwa_events::CONTROL_PATH_TESTED);
 pub(crate) const STATE_CHANGED: Type = own(gwa_events::STATE_CHANGED);
 /// The desk erased a household and tells its consumers to do the same.
 pub(crate) const ERASED: Type = Type {
@@ -81,12 +85,16 @@ pub(crate) const CONFIRMED: Type = Type {
 };
 
 /// Every type the desk can emit. `gwad.outbox.type` accepts exactly these.
-pub(crate) const CATALOGUE: [Type; 7] = [
+pub(crate) const CATALOGUE: [Type; 11] = [
     DELIVERY_ACCEPTED,
     DELIVERY_FAILED,
     DELIVERY_SUPERSEDED,
     ALARM_RAISED,
     STATE_CHANGED,
+    LIMIT_CONFIRMED,
+    LIMIT_FAILED,
+    LIMIT_ENDED,
+    CONTROL_PATH_TESTED,
     ERASED,
     CONFIRMED,
 ];
@@ -116,6 +124,14 @@ impl Actor {
         Self {
             authtype: AuthType::ServiceAccount,
             authid: sender.into(),
+        }
+    }
+
+    /// The desk itself, when time alone ended a limit.
+    pub(crate) fn system() -> Self {
+        Self {
+            authtype: AuthType::System,
+            authid: "gwad".into(),
         }
     }
 

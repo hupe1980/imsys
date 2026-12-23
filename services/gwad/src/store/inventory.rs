@@ -1,4 +1,5 @@
 //! Commissioned revisions, immutable import receipts and assigned inventory views.
+use super::queue::{Reach, visible};
 use super::{Result, Store};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -45,6 +46,9 @@ pub struct Route {
     pub callback: SocketAddr,
     pub wakeup: SocketAddr,
     pub tr_edition: Edition,
+    /// The gateway's TR-03109-1 certificate at the BSI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tr_certificate: Option<String>,
     pub pin: String,
     /// When the pinned certificate expires, RFC 3339 in UTC.
     pub certificate_expires: String,
@@ -115,6 +119,7 @@ pub struct GatewaySummary {
     pub revision: i64,
     pub active: bool,
     pub tr_edition: String,
+    pub tr_certificate: Option<String>,
     pub certificate_expires: String,
     pub last_contact: Option<String>,
     /// What the gateway last said; `None` before its first state read.
@@ -148,6 +153,7 @@ pub struct HistoryEntry {
     pub name: String,
     pub pin: String,
     pub tr_edition: String,
+    pub tr_certificate: Option<String>,
     pub certificate_expires: String,
     pub actor: String,
     pub reason: String,
@@ -172,6 +178,7 @@ fn revision(row: &PgRow) -> Result<Revision> {
             callback: row.try_get::<&str, _>("callback")?.parse()?,
             wakeup: row.try_get::<&str, _>("wakeup")?.parse()?,
             tr_edition: Edition::parse(row.try_get("tr_edition")?)?,
+            tr_certificate: row.try_get("tr_certificate")?,
             pin: row.try_get("pin")?,
             certificate_expires: row.try_get("certificate_expires")?,
         },
@@ -232,9 +239,23 @@ fn ordered(intents: &[Intent]) -> Result<BTreeMap<[u8; 9], &Intent>> {
     Ok(entries)
 }
 
+/// The last day a gateway certified to TR-03109-1 v1.1 may be installed. BSI,
+/// "Übergangsregelungen und -fristen": "noch bis zum 31.12.27 zulässig".
+const LAST_V1_1_INSTALLATION: &str = "2027-12-31";
+
+/// Refuse to commission a gateway once its edition may no longer be installed.
+/// The rule covers installations, so updating an installed one is fine.
+fn check_installation(route: &Route, installed: bool, today: &str) -> Result<()> {
+    if !installed && route.tr_edition == Edition::V1_1 && today > LAST_V1_1_INSTALLATION {
+        return Err("gateways certified to TR-03109-1 v1.1 could be installed until 2027-12-31 (BSI); install one certified to v2.0".into());
+    }
+    Ok(())
+}
+
 async fn preview(db: &mut PgConnection, entries: &BTreeMap<[u8; 9], &Intent>) -> Result<Preview> {
+    let today = super::limit::berlin_day(db, None).await?;
     let ids: Vec<_> = entries.keys().map(|b| b.to_vec()).collect();
-    let rows = sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex, r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin,r.tr_edition,
+    let rows = sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex, r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin,r.tr_edition,r.tr_certificate,
         to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires,
         (SELECT COUNT(*) FROM gwad.jobs j WHERE j.gateway_id=g.id AND j.revision=g.current_revision AND j.state='pending') AS pending
         FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
@@ -258,6 +279,11 @@ async fn preview(db: &mut PgConnection, entries: &BTreeMap<[u8; 9], &Intent>) ->
             .as_ref()
             .or_else(|| before.as_ref().map(|r| &r.route))
             .ok_or("cannot retire an unknown recipient")?;
+        if intent.route.is_some() {
+            let installed = before.as_ref().is_some_and(|r| r.active);
+            check_installation(route, installed, &today)
+                .map_err(|e| format!("{}: {e}", intent.recipient))?;
+        }
         let active = intent.route.is_some();
         let number = match &before {
             Some(r) if r.active == active && &r.route == route => r.revision,
@@ -330,7 +356,7 @@ impl Store {
     }
 
     pub async fn current_route(&mut self, recipient: [u8; 9]) -> Result<Option<Revision>> {
-        sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex,r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin,r.tr_edition,
+        sqlx::query("SELECT encode(g.recipient,'hex') AS recipient_hex,r.revision,r.active,r.name,r.bundle,r.callback,r.wakeup,encode(r.peer_pin,'hex') AS pin,r.tr_edition,r.tr_certificate,
             to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires
             FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
             WHERE g.recipient=$1 AND ($2::bytea IS NULL OR EXISTS(SELECT FROM gwad.visible_recipients a WHERE a.digest=$2 AND a.recipient=g.recipient))")
@@ -348,9 +374,23 @@ impl Store {
         if search.len() > 256 || search.chars().any(char::is_control) {
             return Err("invalid inventory search".into());
         }
+        let fleet = self.reach().await? == Reach::Fleet;
         let prefix = search.trim().to_lowercase();
-        let exact = parse_recipient(&prefix).ok();
-        let mut q=QueryBuilder::<Postgres>::new("SELECT encode(g.recipient,'hex') AS recipient_hex,r.name,r.revision,r.active,r.tr_edition,
+        // A recipient, a metering point or a unit names one gateway.
+        let exact = match parse_recipient(&prefix).ok() {
+            Some(recipient) => Some(recipient),
+            None => sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT g.recipient FROM gwad.installations i JOIN gwad.gateways g ON g.id=i.gateway_id
+                 WHERE i.metering_point=$1 OR i.units && ARRAY[$1] LIMIT 1",
+            )
+            .bind(search.trim())
+            .fetch_optional(&mut self.db)
+            .await?
+            .map(TryInto::try_into)
+            .transpose()
+            .map_err(|_| "invalid persisted recipient")?,
+        };
+        let mut q=QueryBuilder::<Postgres>::new("SELECT encode(g.recipient,'hex') AS recipient_hex,r.name,r.revision,r.active,r.tr_edition,r.tr_certificate,
             to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires,
             to_char(g.last_contact AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_contact,
             (s.state->'clock'->>'synchronized')::boolean AS clock_synchronized,s.state->>'firmware' AS firmware,
@@ -390,8 +430,7 @@ impl Store {
             q.push(" AND EXISTS(SELECT FROM gwad.alarms a WHERE a.gateway_id=g.id AND a.acknowledged_at IS NULL)");
         }
         if let Some(digest) = &self.credential {
-            q.push(" AND EXISTS(SELECT FROM gwad.visible_recipients a WHERE a.recipient=g.recipient AND a.digest=")
-                .push_bind(digest.clone()).push(")");
+            q.push(visible(fleet)).push_bind(digest.clone()).push(")");
         }
         if let Some(cursor) = after {
             let (id, rev) = cursor.split_once('.').ok_or("invalid inventory cursor")?;
@@ -438,6 +477,7 @@ impl Store {
                     revision: r.try_get("revision")?,
                     active: r.try_get("active")?,
                     tr_edition: r.try_get("tr_edition")?,
+                    tr_certificate: r.try_get("tr_certificate")?,
                     certificate_expires: r.try_get("certificate_expires")?,
                     last_contact: r.try_get("last_contact")?,
                     clock_synchronized: r.try_get("clock_synchronized")?,
@@ -461,7 +501,7 @@ impl Store {
         recipient: [u8; 9],
         before: Option<i64>,
     ) -> Result<HistoryPage> {
-        let rows=sqlx::query("SELECT r.revision,r.active,r.name,encode(r.peer_pin,'hex') AS pin,r.tr_edition,
+        let rows=sqlx::query("SELECT r.revision,r.active,r.name,encode(r.peer_pin,'hex') AS pin,r.tr_edition,r.tr_certificate,
             to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires,c.actor,c.reason,c.request_id,
             to_char(c.applied_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS at
             FROM gwad.gateways g JOIN gwad.gateway_revisions r ON r.gateway_id=g.id
@@ -481,6 +521,7 @@ impl Store {
                     name: r.try_get("name")?,
                     pin: r.try_get("pin")?,
                     tr_edition: r.try_get("tr_edition")?,
+                    tr_certificate: r.try_get("tr_certificate")?,
                     certificate_expires: r.try_get("certificate_expires")?,
                     actor: r.try_get("actor")?,
                     reason: r.try_get("reason")?,
@@ -557,14 +598,14 @@ async fn apply(
         let r = &change.after;
         let id = parse_recipient(&r.recipient)?;
         sqlx::query("WITH added AS (
-            INSERT INTO gwad.gateway_revisions(gateway_id,revision,active,name,bundle,callback,wakeup,peer_pin,tr_edition,certificate_expires,request_id)
-            SELECT g.id,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$11,$12::text::timestamptz,$9 FROM gwad.gateways g WHERE g.recipient=$1
+            INSERT INTO gwad.gateway_revisions(gateway_id,revision,active,name,bundle,callback,wakeup,peer_pin,tr_edition,certificate_expires,request_id,tr_certificate)
+            SELECT g.id,$2,$3,$4,$5,$6,$7,decode($8,'hex'),$11,$12::text::timestamptz,$9,$13 FROM gwad.gateways g WHERE g.recipient=$1
             RETURNING gateway_id,revision)
             UPDATE gwad.gateways g SET current_revision=added.revision,name_key=$10 FROM added WHERE g.id=added.gateway_id")
             .bind(id.as_slice()).bind(r.revision).bind(r.active).bind(&r.route.name).bind(&r.route.bundle)
             .bind(r.route.callback.to_string()).bind(r.route.wakeup.to_string()).bind(&r.route.pin).bind(key)
             .bind(r.route.name.trim().to_lowercase()).bind(r.route.tr_edition.as_str())
-            .bind(&r.route.certificate_expires).execute(&mut *tx).await?;
+            .bind(&r.route.certificate_expires).bind(&r.route.tr_certificate).execute(&mut *tx).await?;
         changed.push(id.to_vec());
     }
     let changed: Vec<i64> = sqlx::query_scalar(
@@ -600,6 +641,7 @@ mod tests {
                 wakeup: "127.0.0.1:41001".parse().unwrap(),
                 callback: "127.0.0.1:41002".parse().unwrap(),
                 tr_edition: Edition::V2_0,
+                tr_certificate: None,
                 pin: "ab".repeat(32),
                 certificate_expires: "2028-12-11T00:00:00Z".into(),
             }),
@@ -917,5 +959,19 @@ mod tests {
             plan.join("\n")
         );
         Ok(())
+    }
+
+    /// BSI transition rule: the last day counts, and an installed gateway stays editable.
+    #[test]
+    fn the_old_edition_is_installed_until_the_end_of_2027() {
+        let route = |edition| Route {
+            tr_edition: edition,
+            ..intent(1, "Gateway").route.unwrap()
+        };
+        let (old, new) = (route(Edition::V1_1), route(Edition::V2_0));
+        assert!(check_installation(&old, false, "2027-12-31").is_ok());
+        assert!(check_installation(&old, false, "2028-01-01").is_err());
+        assert!(check_installation(&old, true, "2028-01-01").is_ok());
+        assert!(check_installation(&new, false, "2028-01-01").is_ok());
     }
 }

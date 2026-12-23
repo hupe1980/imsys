@@ -219,7 +219,7 @@ pub(in crate::store) async fn test_worker(
         Admission::Accepted(_)
     ));
     assert!(
-        db.due_receipts(None, &[], true).await?.is_empty(),
+        db.due_receipts(None, &[], true, false).await?.is_empty(),
         "an empty callback policy must leave other live routes alone"
     );
     crate::background::verify_busy_page(Store::connect(url).await?, other.gateway_id).await?;
@@ -230,7 +230,7 @@ pub(in crate::store) async fn test_worker(
     sqlx::query("UPDATE gwad.dispatch_receipts SET expires_at=clock_timestamp() WHERE employee=$1 AND state='queued'")
         .bind(&employee).execute(&mut db.db).await?;
     assert_eq!(
-        db.due_receipts(None, &[], true).await?.len(),
+        db.due_receipts(None, &[], true, false).await?.len(),
         32,
         "an empty callback policy can still recover expired receipts"
     );

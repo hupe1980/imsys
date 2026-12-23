@@ -5,6 +5,7 @@ mod commission;
 mod events;
 mod mcp;
 mod ops;
+mod quota;
 mod store;
 mod ui;
 mod workforce;
@@ -38,11 +39,15 @@ const HELP: &str = "Usage:
   gwad workforce disable ISSUER SUBJECT
   gwad submit KEY RECIPIENT [--on-demand] [--window-start UTC]
   gwad submit KEY RECIPIENT --state|--system-log|--calibration-log
+  gwad submit KEY RECIPIENT --limit consumption|production WATTS --duration SECONDS [--test]
+  gwad submit KEY RECIPIENT --limit consumption|production none [--test]
   gwad run ORDER_ID
   gwad get ORDER_ID
   gwad supersede ORDER_ID REVISION --reason TEXT
-  gwad installation set RECIPIENT --metering-point ID [--unit ID]...
+  gwad installation set RECIPIENT --metering-point ID [--unit ID]... [--control-path box|direct]
+      [--relay-contacts] [--zero-feed-in YYYY-MM-DD]
   gwad installation get RECIPIENT
+  gwad quota PORTFOLIO [--json]
   gwad erase metering-point|unit|device ID --basis BASIS [--client-reference REF]
   gwad events list [--limit N]
   gwad events show EVENT_ID
@@ -53,7 +58,7 @@ The desk serves its REST API under /api/v1 (OpenAPI at /api/v1/openapi.json).
 --ops-listen serves /livez, /readyz and /metrics; they carry counts only.
 --mcp serves the read operations as MCP tools at /mcp, for viewer credentials.
 An account binds a platform's OAuth client to a role: a viewer reads, a submitter also
-places orders; neither dispatches. Its token comes from an issuer in GWAD_ACCOUNTS_CONFIG.
+places orders. Only its power limits are dispatched without a person. Its token comes from an issuer in GWAD_ACCOUNTS_CONFIG.
 Set GWAD_PROVISIONING to the trusted local policy when commissioning or dispatching.
 Preview the manifest before applying it. The receipt records the reviewed changes.
 Submit orders the gateway to deliver to its EMT, bound to the current active revision:
@@ -61,9 +66,14 @@ by default the three quarter-hours from its history, with --on-demand the curren
 The readings go from the gateway to the EMT; gwad records only whether it accepted.
 --state reads the gateway's firmware, clock, security module and visible meters; the log
 flags read its new log entries. GWAD_ALARM_EVENTS lists the codes that raise an alarm.
+--limit has the gateway limit the site's devices from now on and records whether they
+confirmed; none lifts the limit. The site's record must name its control path: a control box,
+or the gateway directly, which switches no relay contacts. Quota compares a list of due
+metering locations with the installed gateways (§ 45 MsbG) and stores none of it.
 After a route change, review the current revision before creating a successor.
 Run uses the commissioned addresses. An order that fails in transit remains pending.
-Bind a gateway's installation first, so delivery events name the metering point.
+Bind a gateway's installation first, so events name the metering point. Setting it replaces
+the whole record.
 Erase removes the installation's binding and order snapshots and emits erasure@1.
 BASIS is request, retention-ended, consent-withdrawn, objection, order or other.";
 
@@ -135,20 +145,60 @@ fn print_job(job: &Job) -> io::Result<()> {
         }
         State::Pending => {}
         State::Accepted => writeln!(output, "DELIVERY the gateway sends the readings to its EMT")?,
+        State::Completed if job.limit.is_some() => {}
         State::Completed => writeln!(
             output,
             "STORED what the gateway reported; see its page on the desk"
         )?,
         State::Failed(refusal) => {
-            let reason = if refusal.is_meter_unavailable() {
+            let code = refusal.as_ref().map(ToString::to_string);
+            let reason = if job.kind == Kind::Limit {
+                store::limit::Failure::of(code.as_deref()).as_str()
+            } else if refusal.as_ref().is_some_and(|r| r.is_meter_unavailable()) {
                 "meter-unavailable"
             } else {
                 "refused"
             };
-            writeln!(output, "REFUSED reason={reason} refusal={refusal}")?
+            let code = code.as_deref().unwrap_or("-");
+            writeln!(output, "REFUSED reason={reason} refusal={code}")?
         }
     }
+    if let Some(order) = &job.limit {
+        print_limit(&mut output, order)?;
+    }
     output.flush()
+}
+
+fn print_limit(out: &mut impl Write, order: &store::limit::Order) -> io::Result<()> {
+    let limit = &order.request.limit;
+    write!(
+        out,
+        "LIMIT direction={} path={}",
+        limit.direction,
+        order.control_path.as_str()
+    )?;
+    match limit.cap {
+        Some(cap) => write!(out, " watts={} duration={}", cap.watts, cap.seconds)?,
+        None => write!(out, " watts=none")?,
+    }
+    writeln!(out, " test={}", order.request.test)?;
+    let time = |at| events::instant(at).unwrap_or_else(|_| at.to_string());
+    if let Some(sent) = order.sent {
+        writeln!(out, "SENT sequence={} at={}", sent.record, time(sent.at))?;
+    }
+    if let Some(answer) = order.answered {
+        writeln!(
+            out,
+            "ANSWERED sequence={} at={}",
+            answer.record,
+            time(answer.at)
+        )?;
+    }
+    match (order.ended_at, &order.end_reason, order.ends_at) {
+        (Some(at), Some(reason), _) => writeln!(out, "ENDED reason={reason} at={}", time(at)),
+        (_, _, Some(at)) => writeln!(out, "ENDS at={}", time(at)),
+        _ => Ok(()),
+    }
 }
 
 fn print_installation(installation: &store::installation::Installation) -> io::Result<()> {
@@ -161,6 +211,13 @@ fn print_installation(installation: &store::installation::Installation) -> io::R
     for unit in &installation.units {
         writeln!(out, "UNIT id={unit:?}")?;
     }
+    writeln!(
+        out,
+        "CONTROL path={} relay_contacts={} zero_feed_in_since={}",
+        installation.control_path.map_or("none", |p| p.as_str()),
+        installation.relay_contacts,
+        installation.zero_feed_in_since.as_deref().unwrap_or("-")
+    )?;
     Ok(())
 }
 
@@ -183,7 +240,18 @@ fn list_or_dash(names: &[String]) -> String {
 fn report_run(job: &Job) -> Result<()> {
     print_job(job)?;
     if let State::Failed(refusal) = &job.state {
-        return Err(format!("the gateway refused the order ({refusal})").into());
+        let code = refusal.as_ref().map(ToString::to_string);
+        return Err(match job.kind {
+            Kind::Limit => format!(
+                "the limit was not confirmed ({})",
+                store::limit::Failure::of(code.as_deref()).as_str()
+            ),
+            _ => format!(
+                "the gateway refused the order ({})",
+                code.unwrap_or_default()
+            ),
+        }
+        .into());
     }
     Ok(())
 }
@@ -243,17 +311,19 @@ async fn dispatch(
     let exchange = gateway.bind(route.callback, route.wakeup).await?;
     let timestamp = reserve_timestamp(&mut worker).await?;
     ready(exchange.local_addr()?)?;
-    let from = worker.log_start(job.kind).await?;
+    let mut position = worker.log_start(job.kind).await?;
     let sent = exchange.exchange(
         timestamp,
         |e| eprintln!("gwad: gateway handshake rejected: {e}"),
-        async |tls| store::management::exchange(tls, &job, from).await,
+        async |tls| store::management::exchange(tls, &job, &mut position).await,
     );
-    let answer = worker
-        .guard_exchange(sent)
-        .await?
-        .map_err(|error| format!("order {id} remains pending: {error}"))?;
-    worker.finish(answer).await?;
+    match worker.guard_exchange(sent).await? {
+        Ok(answer) => worker.finish(answer).await?,
+        Err(error) => {
+            worker.keep_position(&position).await?;
+            return Err(format!("order {id} remains pending: {error}").into());
+        }
+    }
     worker.get().await
 }
 
@@ -284,6 +354,70 @@ fn recipients(scope: &[std::ffi::OsString]) -> Result<Option<Vec<Vec<u8>>>> {
     })
 }
 
+/// `WATTS --duration SECONDS [--test]` or `none [--test]`.
+fn limit_request(
+    direction: &str,
+    power: &str,
+    rest: &[std::ffi::OsString],
+) -> Result<store::limit::Request> {
+    let (test, rest) = match rest {
+        [rest @ .., flag] if flag == "--test" => (true, rest),
+        rest => (false, rest),
+    };
+    let (watts, seconds) = match (power, rest) {
+        ("none", []) => (None, None),
+        (watts, [flag, seconds]) if flag == "--duration" => (
+            Some(watts.parse().map_err(|_| "WATTS is a whole number")?),
+            Some(
+                argument(seconds)?
+                    .parse()
+                    .map_err(|_| "SECONDS is a whole number")?,
+            ),
+        ),
+        _ => return Err(HELP.into()),
+    };
+    Ok(store::limit::Request {
+        limit: smgw_wan::control::Limit::new(direction.parse()?, watts, seconds)?,
+        test,
+    })
+}
+
+/// The site record from `installation set`'s flags.
+fn site(
+    point: &str,
+    mut flags: &[std::ffi::OsString],
+) -> Result<store::installation::Installation> {
+    let mut site = store::installation::Installation {
+        metering_point: point.to_owned(),
+        ..Default::default()
+    };
+    while let [flag, rest @ ..] = flags {
+        flags = match (flag.to_str(), rest) {
+            (Some("--unit"), [unit, rest @ ..]) => {
+                site.units.push(argument(unit)?.to_owned());
+                rest
+            }
+            (Some("--control-path"), [path, rest @ ..]) if site.control_path.is_none() => {
+                site.control_path = Some(
+                    store::limit::ControlPath::parse(argument(path)?)
+                        .ok_or("choose box or direct as the control path")?,
+                );
+                rest
+            }
+            (Some("--relay-contacts"), rest) => {
+                site.relay_contacts = true;
+                rest
+            }
+            (Some("--zero-feed-in"), [day, rest @ ..]) if site.zero_feed_in_since.is_none() => {
+                site.zero_feed_in_since = Some(quota::day(argument(day)?)?.to_string());
+                rest
+            }
+            _ => return Err(HELP.into()),
+        };
+    }
+    Ok(site)
+}
+
 async fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let help = |arg: &OsStr| arg == "--help" || arg == "-h";
@@ -305,6 +439,7 @@ async fn run() -> Result<()> {
                         | "get"
                         | "supersede"
                         | "installation"
+                        | "quota"
                         | "erase"
                         | "events"
                 )
@@ -415,6 +550,23 @@ async fn run() -> Result<()> {
         }
         [cmd] if cmd == "init" => Store::open().await?.init().await?,
         [cmd, rest @ ..] if cmd == "inventory" => commission::command(rest).await?,
+        [cmd, portfolio, rest @ ..] if cmd == "quota" => {
+            quota::command(portfolio.as_ref(), rest).await?;
+        }
+        [cmd, key, recipient, flag, direction, power, rest @ ..]
+            if cmd == "submit" && flag == "--limit" =>
+        {
+            let job = Store::open()
+                .await?
+                .submit_limit(
+                    argument(key)?,
+                    parse_recipient(argument(recipient)?)?,
+                    None,
+                    limit_request(argument(direction)?, argument(power)?, rest)?,
+                )
+                .await?;
+            print_job(&job)?;
+        }
         [cmd, key, recipient, rest @ ..] if cmd == "submit" => {
             let (kind, rest) = match rest {
                 [flag, rest @ ..] if flag == "--on-demand" => (Kind::OnDemand, rest),
@@ -474,23 +626,13 @@ async fn run() -> Result<()> {
                 .await?;
             print_job(&successor)?;
         }
-        [cmd, action, recipient, flag, point, units @ ..]
+        [cmd, action, recipient, flag, point, rest @ ..]
             if cmd == "installation" && action == "set" && flag == "--metering-point" =>
         {
-            let mut ids = Vec::new();
-            for pair in units.chunks(2) {
-                match pair {
-                    [flag, unit] if flag == "--unit" => ids.push(argument(unit)?.to_owned()),
-                    _ => return Err(HELP.into()),
-                }
-            }
+            let site = site(argument(point)?, rest)?;
             let installation = Store::open()
                 .await?
-                .bind_installation(
-                    parse_recipient(argument(recipient)?)?,
-                    argument(point)?,
-                    &ids,
-                )
+                .bind_installation(parse_recipient(argument(recipient)?)?, site)
                 .await?;
             print_installation(&installation)?;
         }

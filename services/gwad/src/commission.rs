@@ -59,6 +59,18 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// `BSI-K-TR-nnnn-yyyy`, as the BSI lists certificates to a technical guideline.
+fn check_certificate(id: &str) -> Result<()> {
+    let digits = |part: Option<&str>| {
+        part.is_some_and(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut parts = id.strip_prefix("BSI-K-TR-").unwrap_or_default().split('-');
+    if !digits(parts.next()) || !digits(parts.next()) || parts.next().is_some() {
+        return Err("tr_certificate is the BSI's ID, such as BSI-K-TR-1234-2026".into());
+    }
+    Ok(())
+}
+
 fn check_handle(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 128
@@ -240,11 +252,15 @@ impl Provisioning {
                 recipient,
                 name,
                 tr_edition,
+                tr_certificate,
                 bundle,
                 callback,
                 wakeup,
             } => {
                 check_name(&name)?;
+                tr_certificate
+                    .as_deref()
+                    .map_or(Ok(()), check_certificate)?;
                 check_handle(&bundle)?;
                 check_address(wakeup)?;
                 if !self.listeners.contains(&callback) {
@@ -261,6 +277,7 @@ impl Provisioning {
                         callback,
                         wakeup,
                         tr_edition,
+                        tr_certificate,
                         pin: binding.pin_hex.clone(),
                         certificate_expires: self.certificate_expires(binding)?,
                     }),
@@ -281,6 +298,8 @@ enum ManifestEntry {
         recipient: String,
         name: String,
         tr_edition: Edition,
+        #[serde(default)]
+        tr_certificate: Option<String>,
         bundle: String,
         callback: SocketAddr,
         wakeup: SocketAddr,
@@ -330,6 +349,7 @@ async fn apply(store: &mut Store, review: Preview, key: &str, reason: &str) -> R
                 recipient: change.recipient.clone(),
                 name: after.route.name.clone(),
                 tr_edition: after.route.tr_edition,
+                tr_certificate: after.route.tr_certificate.clone(),
                 bundle: after.route.bundle.clone(),
                 callback: after.route.callback,
                 wakeup: after.route.wakeup,
@@ -502,5 +522,19 @@ mod tests {
             .unwrap();
         assert!(err.to_string().contains("exceeds"));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_certificate_id_is_the_bsis() {
+        assert!(check_certificate("BSI-K-TR-1234-2026").is_ok());
+        for id in [
+            "",
+            "BSI-K-TR-1234",
+            "BSI-DSZ-CC-1234-2026",
+            "BSI-K-TR-1234-2026-2",
+            "BSI-K-TR-12a4-2026",
+        ] {
+            assert!(check_certificate(id).is_err(), "{id}");
+        }
     }
 }

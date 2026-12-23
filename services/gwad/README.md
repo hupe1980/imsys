@@ -1,6 +1,6 @@
 # gwad
 
-`gwad` is the imsys reference smart meter gateway administrator (GWA): it orders commissioned gateways to deliver their meter values to their EMT, records each gateway's answer, reads gateway state and logs, raises alarms, and serves the REST API, read-only MCP tools and the browser desk. PostgreSQL stores the gateway recipient, peer certificate fingerprint, the order's kind and window, dispatch timestamps, the answer, and the gateway's last state, logs and alarms. It never stores a meter value (TR-03109-1 v2.0 §2.2.3).
+`gwad` is the imsys reference smart meter gateway administrator (GWA): it orders commissioned gateways to deliver their meter values to their EMT, records each gateway's answer, limits devices with evidence, reads gateway state and logs, raises alarms, and serves the REST API, read-only MCP tools and the browser desk. PostgreSQL stores the gateway recipient, peer certificate fingerprint, the order's kind and window, dispatch timestamps, the answer, and the gateway's last state, logs and alarms. It never stores a meter value (TR-03109-1 v2.0 §2.2.3).
 
 To try the desk, run `just demo` from the workspace root. `gwad` needs Rust 1.94 and is built on [gwa-service](../../crates/gwa-service/) and [smgw-wan](../../crates/smgw-wan/).
 
@@ -32,7 +32,7 @@ gwad ui 127.0.0.1:0 --desk web/desk/dist
 | Employee, local | `gwad grant alex dispatcher 0e5453540000000001`, `gwad grant sam viewer --all`: prints a private credential valid for eight hours; repeating rotates it and replaces the assignments. `gwad revoke alex` | by role |
 | Platform | `gwad account create NAME LABEL viewer\|submitter --issuer ISSUER --client CLIENT_ID RECIPIENT...\|--all`, issuers in `GWAD_ACCOUNTS_CONFIG`; `gwad account revoke NAME`. [Platform accounts](../../site/content/guide/api.md#platform-accounts) | view, or place orders |
 
-A viewer inspects assigned gateways and their orders. A dispatcher also places, dispatches and supersedes orders and acknowledges alarms. A submitter places orders; no platform account dispatches. Revocation takes effect on the next request. CLI operations are attributed to `local-cli`.
+A viewer inspects assigned gateways and their orders. A dispatcher also places, dispatches and supersedes orders and acknowledges alarms. A submitter places orders; only its power limits are dispatched without a person. Revocation takes effect on the next request. CLI operations are attributed to `local-cli`.
 
 ## Orders
 
@@ -40,7 +40,7 @@ A viewer inspects assigned gateways and their orders. A dispatcher also places, 
 
 - Each receipt allows three reservations within ten minutes. After a transport failure the next waits at least five seconds, then thirty.
 - A crash can leave delivery uncertain: a repeated order can reach the gateway twice, its EMT keeps the values once, and each order stores one answer.
-- One desk runs four exchanges at once, one per recipient; each holds one PostgreSQL session. The database admits up to 1,000 open receipts.
+- One desk runs four exchanges at once and keeps a fifth slot for limits, one per recipient; each holds one PostgreSQL session. The database admits up to 1,000 open receipts.
 
 One-shot from the CLI:
 
@@ -52,6 +52,17 @@ gwad get 1
 
 A historic order covers three quarter-hour slots; `--on-demand` orders the current reading. `run` prints `accepted`, or `failed` with the refusal code. `--state`, `--system-log` and `--calibration-log` read the gateway itself and end `completed`. After a reviewed replacement, `gwad supersede ORDER_ID REVISION --reason TEXT`, then run the successor.
 
+## Power limits and quotas
+
+```sh
+gwad installation set 0e5453540000000001 --metering-point DE0001234567890123456789012345678 --control-path box
+gwad submit limit-1 0e5453540000000001 --limit consumption 4200 --duration 900
+gwad run 2
+gwad quota portfolio.json
+```
+
+A limit completes when the gateway's log shows the device's confirmation, and `gwad get` prints both log entries. `none` in place of the watts lifts the cap; `--test` tests the control path. `gwad quota` compares the locations you must equip with § 45 MsbG. [Power limits](../../site/content/guide/limits.md) · [Quota report](../../site/content/guide/quota.md)
+
 ## State, logs and alarms
 
 A gateway's page shows its last contact, clock, firmware, security module, firmware update and visible meters, its alarms and its stored logs. **Refresh state** and **Fetch … log** place and dispatch the order in one step. A read is all or nothing, and a log read continues where the last one ended. The directory filters by open alarm, invalid clock, silence, expiring certificate and firmware version. A gateway commissioned as TR-03109-1 v1.1 has no WAN-API and takes no order.
@@ -62,15 +73,15 @@ A gateway's page shows its last contact, clock, firmware, security module, firmw
 
 The API lives under `/api/v1` (orders at `/api/v1/orders`), described by the [OpenAPI 3.1 document](../../schemas/api/v1/openapi.json) served at `/api/v1/openapi.json`. Errors are RFC 9457 problem details. [REST API guide](../../site/content/guide/api.md)
 
-- Place an order (`kind` `historic`, `on_demand`, `state`, `system_log` or `calibration_log`) with `client_reference` in the body and in `Idempotency-Key`. A repeat returns the same order; a reused reference with other content gets `422`.
+- Place an order (`kind` `historic`, `on_demand`, `state`, `system_log`, `calibration_log` or `limit`) with `client_reference` in the body and in `Idempotency-Key`. A repeat returns the same order; a reused reference with other content gets `422`.
 - Dispatch by posting `{"after":0}` to `/api/v1/orders/{id}/dispatches` on the first review and follow the `Location` of the `202`. Repeat the same body after a lost response; use a later receipt number only after a new review.
 - `429` carries a five-second `Retry-After` at capacity, `503` a one-second one while the order is locked.
 
-`gwad ui ADDR --mcp` serves the seven read operations as MCP tools at `/mcp`, to viewers only: a credential that can dispatch gets `403`, and no model runs in the desk. [Agents over MCP](../../site/content/guide/api.md#agents-over-mcp)
+`gwad ui ADDR --mcp` serves the eight read operations as MCP tools at `/mcp`, to viewers only: a credential that can dispatch gets `403`, and no model runs in the desk. [Agents over MCP](../../site/content/guide/api.md#agents-over-mcp)
 
 ## Events and erasure
 
-Bind each gateway to its household and add an `events` section with subscribers to the provisioning policy. Each delivery answer is then sent as a signed CloudEvent (`de.imsys.gateway.delivery.accepted`, `.failed`, `.superseded`) naming the metering point, and each state read and alarm as `de.imsys.gateway.state.changed` and `.alarm.raised`. `GET /api/v1/events` serves the same events to a platform without a webhook. A data-protection request erases the household from the CLI, or arrives as a signed `erasure@1` event on the inbound listener. [Events and erasure guide](../../site/content/guide/events.md)
+Bind each gateway to its household and add an `events` section with subscribers to the provisioning policy. Each delivery answer is then sent as a signed CloudEvent (`de.imsys.gateway.delivery.accepted`, `.failed`, `.superseded`) naming the metering point, each limit as `de.imsys.gateway.limit.confirmed`, `.failed` or `.ended`, and each state read and alarm as `de.imsys.gateway.state.changed` and `.alarm.raised`. `GET /api/v1/events` serves the same events to a platform without a webhook. A data-protection request erases the household from the CLI, or arrives as a signed `erasure@1` event on the inbound listener. [Events and erasure guide](../../site/content/guide/events.md)
 
 ```sh
 gwad installation set 0e5453540000000001 --metering-point DE0001234567890123456789012345678 --unit hp-1

@@ -4,10 +4,20 @@ use super::{
     store::{self as outbox, AlarmFacts, GatewayFacts, OrderIdentity, Outcome, Reference, Request},
     *,
 };
-use crate::store::{Kind, State, Store};
+use crate::store::{
+    Kind, State, Store,
+    installation::Installation,
+    limit::{self, ControlPath},
+    management::Mark,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::{Value, json};
-use smgw_wan::{ProfileWindow, transport::Answer, trigger::Refusal};
+use smgw_wan::{
+    ProfileWindow,
+    control::{Direction, Limit},
+    transport::Answer,
+    trigger::Refusal,
+};
 use std::{env, path::Path, process::Command, time::SystemTime};
 
 const SOURCE: &str = "https://gwa.example/tenants/lab/imsys";
@@ -54,6 +64,33 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
         actor: Actor::service("esales"),
     };
     let units = ["unit-heat-pump-1".to_owned()];
+    // A 4.2 kW limit of 15 minutes at 06:00, and tests of the same path.
+    let limit = |order, answered: bool, refusal: Option<&str>, test| limit::Facts {
+        order,
+        gateway: "0e5453540000000001".into(),
+        client_reference: Some(format!("steuerung-2026-11-30-{order}")),
+        metering_point: "DE0001234567890123456789012345678".into(),
+        refusal: refusal.map(Into::into),
+        limit: limit::Order {
+            request: limit::Request {
+                limit: Limit::new(Direction::Consumption, Some(4200), Some(900)).unwrap(),
+                test,
+            },
+            control_path: ControlPath::Box,
+            sent: Some(Mark {
+                record: 1880,
+                at: FIRST,
+            }),
+            answered: answered.then_some(Mark {
+                record: 1881,
+                at: FIRST + 1,
+            }),
+            ends_at: answered.then_some(FIRST + 901),
+            ended_at: None,
+            end_reason: None,
+        },
+    };
+    let platform = || Actor::service("mako");
     let examples = [
         example(
             "0193a1b2-0001-7e4f-8a9b-0c1d2e3f4a5b",
@@ -106,6 +143,7 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
                     revision: 3,
                     active: true,
                     tr_edition: "2.0".into(),
+                    tr_certificate: Some("BSI-K-TR-0999-2026".into()),
                     certificate_expires: "2028-10-02T08:14:00Z".into(),
                     last_contact: Some("2026-11-30T06:50:02Z".into()),
                     state: Some((
@@ -139,6 +177,26 @@ fn published_examples_match_the_envelope_builder() -> crate::Result<()> {
                 Actor::user("e-1042"),
             )?,
             "2026-11-30T06:51:10Z",
+        ),
+        example(
+            "0193a1b2-0008-7e4f-8a9b-0c1d2e3f4a5b",
+            limit(51, true, None, false).confirmed(platform())?,
+            "2026-11-30T06:00:02Z",
+        ),
+        example(
+            "0193a1b2-0009-7e4f-8a9b-0c1d2e3f4a5b",
+            limit(52, false, Some("BSI.12020.0"), false).failed(FIRST + 8, platform())?,
+            "2026-11-30T06:00:08Z",
+        ),
+        example(
+            "0193a1b2-000a-7e4f-8a9b-0c1d2e3f4a5b",
+            limit(51, true, None, false).ended("expired", FIRST + 901, Actor::system())?,
+            "2026-11-30T06:15:01Z",
+        ),
+        example(
+            "0193a1b2-000b-7e4f-8a9b-0c1d2e3f4a5b",
+            limit(53, true, None, true).tested(true, FIRST + 1, "2026-11-30", platform())?,
+            "2026-11-30T06:00:02Z",
         ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/events/v1/examples");
@@ -182,6 +240,18 @@ fn published_examples_open_as_their_type_with_typed_data() -> crate::Result<()> 
             }
             gwa_events::ALARM_RAISED => {
                 event.data_as::<payload::AlarmRaised>()?;
+            }
+            gwa_events::LIMIT_CONFIRMED => {
+                event.data_as::<payload::LimitConfirmed>()?;
+            }
+            gwa_events::LIMIT_FAILED => {
+                event.data_as::<payload::LimitFailed>()?;
+            }
+            gwa_events::LIMIT_ENDED => {
+                event.data_as::<payload::LimitEnded>()?;
+            }
+            gwa_events::CONTROL_PATH_TESTED => {
+                event.data_as::<payload::ControlPathTested>()?;
             }
             _ => return Err(format!("{kind} has no typed payload here").into()),
         }
@@ -426,24 +496,39 @@ async fn postgres_events() -> crate::Result<()> {
             .await?;
     }
     store
-        .bind_installation(gateway(1), &point(1), std::slice::from_ref(&unit))
+        .bind_installation(
+            gateway(1),
+            Installation::at(&point(1), std::slice::from_ref(&unit)),
+        )
         .await?;
-    store.bind_installation(gateway(2), &point(2), &[]).await?;
-    store.bind_installation(gateway(3), &point(3), &[]).await?;
+    store
+        .bind_installation(gateway(2), Installation::at(&point(2), &[]))
+        .await?;
+    store
+        .bind_installation(gateway(3), Installation::at(&point(3), &[]))
+        .await?;
     // US4: a metering point or unit belongs to one gateway.
     assert!(
         store
-            .bind_installation(gateway(4), &point(1), &[])
+            .bind_installation(gateway(4), Installation::at(&point(1), &[]))
             .await
             .is_err()
     );
     assert!(
         store
-            .bind_installation(gateway(4), &point(4), std::slice::from_ref(&unit))
+            .bind_installation(
+                gateway(4),
+                Installation::at(&point(4), std::slice::from_ref(&unit))
+            )
             .await
             .is_err()
     );
-    assert!(store.bind_installation(gateway(4), " ", &[]).await.is_err());
+    assert!(
+        store
+            .bind_installation(gateway(4), Installation::at(" ", &[]))
+            .await
+            .is_err()
+    );
 
     let window = ProfileWindow::new(-900)?;
     let submit = async |n: u8| -> crate::Result<_> {
@@ -687,7 +772,9 @@ async fn postgres_events() -> crate::Result<()> {
     );
     assert!(store.installation(gateway(2)).await?.is_none());
     // SR-002: the same event again changes nothing, even after a rebind.
-    store.bind_installation(gateway(2), &point(2), &[]).await?;
+    store
+        .bind_installation(gateway(2), Installation::at(&point(2), &[]))
+        .await?;
     assert_eq!(
         post(store.connection(), &events, &request, now).await?,
         Reply::Accepted("duplicate")
@@ -744,7 +831,9 @@ async fn postgres_events() -> crate::Result<()> {
     );
 
     // A device reference names the gateway by its recipient, in any case.
-    store.bind_installation(gateway(3), &point(3), &[]).await?;
+    store
+        .bind_installation(gateway(3), Installation::at(&point(3), &[]))
+        .await?;
     let device_id = format!("in-{tag}-device");
     let by_device = erasure_event(
         &device_id,

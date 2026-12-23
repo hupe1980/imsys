@@ -1,6 +1,6 @@
 //! Drive both synchronous MQTT roles on the example's blocking worker.
 use smgw_cls::eedi::{
-    engine::{Backend, BackendEvent, Clock, DeviceEvent, LocalDevice, Outcome},
+    engine::{Backend, BackendEvent, Clock, ControlPath, DeviceEvent, LocalDevice, Outcome},
     transport::{
         Role, Routes, Target,
         mqtt::{Broker, Session, SessionEvent},
@@ -48,7 +48,7 @@ struct Equipment {
 
 impl Equipment {
     fn new() -> Result<Self> {
-        let mut device = LocalDevice::new(TARGET, "device", false, 8);
+        let mut device = LocalDevice::new(ControlPath::ControlBox, TARGET, "device", false, 8);
         device.capabilities("capabilities-1", vec!["lpc".into()], START)?;
         Ok(Self {
             device,

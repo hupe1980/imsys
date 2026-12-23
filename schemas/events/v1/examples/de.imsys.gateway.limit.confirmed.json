@@ -1,0 +1,34 @@
+{
+  "authid": "mako",
+  "authtype": "service_account",
+  "data": {
+    "client_reference": "steuerung-2026-11-30-51",
+    "confirmed_at": "2026-11-30T06:00:01Z",
+    "control_path": "box",
+    "direction": "consumption",
+    "duration_seconds": 900,
+    "ends_at": "2026-11-30T06:15:01Z",
+    "evidence": {
+      "answered_sequence": 1881,
+      "sent_sequence": 1880
+    },
+    "gateway": "0e5453540000000001",
+    "max_power_watts": 4200,
+    "metering_point": "DE0001234567890123456789012345678",
+    "order": 51,
+    "sent_at": "2026-11-30T06:00:00Z",
+    "test": false
+  },
+  "datacategory": "standard",
+  "dataclassification": "confidential",
+  "datacontenttype": "application/json",
+  "dataregulation": "GDPR",
+  "dataschema": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.limit.confirmed.json",
+  "id": "0193a1b2-0008-7e4f-8a9b-0c1d2e3f4a5b",
+  "partitionkey": "DE0001234567890123456789012345678",
+  "source": "https://gwa.example/tenants/lab/imsys",
+  "specversion": "1.0",
+  "subject": "steuerung-2026-11-30-51",
+  "time": "2026-11-30T06:00:02Z",
+  "type": "de.imsys.gateway.limit.confirmed"
+}

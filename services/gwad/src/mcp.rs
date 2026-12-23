@@ -48,6 +48,7 @@ mod tests {
                 "get_gateway",
                 "get_gateway_state",
                 "get_order",
+                "get_queues",
                 "list_gateway_log",
                 "list_gateways",
                 "list_orders"

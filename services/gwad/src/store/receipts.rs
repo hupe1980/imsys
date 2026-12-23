@@ -175,8 +175,22 @@ async fn admit(
     let Some(grant) = grant else {
         return Ok(Some(Admission::Unauthorized));
     };
-    if !grant.try_get::<bool, _>("writable")? || !grant.try_get::<bool, _>("person")? {
+    if !grant.try_get::<bool, _>("writable")? {
         return Ok(Some(Admission::Forbidden));
+    }
+    // An account causes one dispatch: the first, of a limit it placed. A person
+    // decided on every other kind, and decides on every repetition.
+    if !grant.try_get::<bool, _>("person")? {
+        let own_limit: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM gwad.jobs WHERE id=$1 AND kind='limit' AND created_by=$2)",
+        )
+        .bind(id)
+        .bind(grant.try_get::<&str, _>("employee")?)
+        .fetch_one(&mut *db)
+        .await?;
+        if after != 0 || !own_limit {
+            return Ok(Some(Admission::Forbidden));
+        }
     }
 
     // Validate the scoped resource before reporting contention. The grant stays

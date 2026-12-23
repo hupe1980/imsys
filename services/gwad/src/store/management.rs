@@ -1,10 +1,11 @@
-//! State, logs and alarms read from a gateway: running the order on its
-//! callback, committing the answer, and the desk's scoped views of it.
+//! State, logs and alarms read from a gateway, and the exchange of a power
+//! limit: running the order on its callback, committing the answer, and the desk's scoped views of it.
 use super::{Job, Kind, Result, Store, Worker, access};
 use crate::events;
 use serde::Serialize;
 use serde_json::{Value, json};
 use smgw_wan::{
+    control::{self, Limit, Verdict},
     logical_device,
     management::{GatewayState, read_log, read_state},
     state::{LogEntry, MAX_LOG_ENTRIES, Object},
@@ -12,18 +13,38 @@ use smgw_wan::{
     trigger::{LAB_DEVICE, LAB_EMT, Refusal, Trigger, lab_profile},
 };
 use sqlx::{Connection, PgConnection, Postgres, QueryBuilder, Row};
-use std::io;
+use std::{io, time::Duration};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Log pages one order reads. The next order continues where this one stopped.
 const MAX_PAGES: usize = 5;
 
+/// Times a limit's exchange looks for the device's answer, a second apart. The
+/// whole exchange has 12 s and the gateway waits 10 s for the device, so a late
+/// answer is left to the next exchange.
+const ANSWER_READS: usize = 7;
+
+/// Where an exchange starts to read a gateway's log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Position {
+    /// The first record the desk does not hold yet.
+    pub next: u64,
+    /// The first record that can be evidence for a limit. Set before the limit
+    /// is sent, so that the next exchange looks for it instead of sending again.
+    pub evidence_from: Option<u64>,
+}
+
 /// What an order brought back.
 pub(crate) enum Outcome {
     Delivery(Answer),
     Read(Reading),
-    /// The gateway refused a read.
+    /// The gateway passed a limit on: its log since then, and what that proves.
+    Limit {
+        entries: Vec<Entry>,
+        evidence: Evidence,
+    },
+    /// The gateway refused a read or a limit.
     Refused(Refusal),
 }
 
@@ -40,6 +61,31 @@ pub(crate) enum Reading {
         log: &'static str,
         entries: Vec<Entry>,
     },
+}
+
+/// One entry of the gateway's log and its time in UTC seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub record: i64,
+    pub at: i64,
+}
+
+impl TryFrom<control::Mark> for Mark {
+    type Error = io::Error;
+
+    fn try_from(mark: control::Mark) -> io::Result<Self> {
+        Ok(Self {
+            record: mark.record.try_into().map_err(invalid)?,
+            at: unix(&mark.at)?,
+        })
+    }
+}
+
+/// What the gateway's log proves about a limit it sent.
+pub(crate) struct Evidence {
+    pub sent: Mark,
+    /// The device's answer and whether it confirmed.
+    pub answered: Option<(bool, Mark)>,
 }
 
 /// One log entry.
@@ -112,11 +158,11 @@ fn entry(entry: LogEntry) -> io::Result<Entry> {
     })
 }
 
-/// Run `job` on the gateway's authenticated callback; a log starts at record `from`.
+/// Run `job` on the gateway's authenticated callback, reading a log from `position` on.
 pub(crate) async fn exchange(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     job: &Job,
-    from: u64,
+    position: &mut Position,
 ) -> io::Result<Outcome> {
     let device = logical_device(&job.recipient);
     let (log, object) = match (job.kind, job.window) {
@@ -136,27 +182,138 @@ pub(crate) async fn exchange(
         }
         (Kind::SystemLog, _) => ("system", Object::SystemLog),
         (Kind::CalibrationLog, _) => ("calibration", Object::CalibrationLog),
+        (Kind::Limit, _) => {
+            // The household was erased while its limit waited.
+            let order = job
+                .limit
+                .as_ref()
+                .ok_or_else(|| invalid("the limit is gone"))?;
+            return limit(stream, &order.request.limit, &device, position).await;
+        }
         _ => return Err(io::Error::other("a delivery order has no window")),
     };
     let mut entries = Vec::new();
-    let mut next = from;
+    if let Err(refusal) = read_pages(stream, object, &device, position.next, &mut entries).await? {
+        return Ok(Outcome::Refused(refusal));
+    }
+    Ok(Outcome::Read(Reading::Log {
+        log,
+        entries: stored(entries)?,
+    }))
+}
+
+pub(super) fn stored(entries: Vec<LogEntry>) -> io::Result<Vec<Entry>> {
+    entries.into_iter().map(entry).collect()
+}
+
+/// Append a log's entries from record `from` on, at most [`MAX_PAGES`] pages.
+/// Returns whether that reached the end.
+async fn read_pages(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    object: Object,
+    device: &str,
+    from: u64,
+    entries: &mut Vec<LogEntry>,
+) -> io::Result<std::result::Result<bool, Refusal>> {
     for _ in 0..MAX_PAGES {
-        let page = match read_log(stream, object, &device, next).await? {
-            Ok(page) => page.entries,
-            Err(refusal) => return Ok(Outcome::Refused(refusal)),
+        let next = entries.last().map_or(from, |last| last.record + 1);
+        match read_log(stream, object, device, next).await? {
+            Ok(page) => {
+                let full = page.entries.len() == MAX_LOG_ENTRIES;
+                entries.extend(page.entries);
+                if !full {
+                    return Ok(Ok(true));
+                }
+            }
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    }
+    Ok(Ok(false))
+}
+
+/// Send a limit and read from the gateway's log what became of it. The log is
+/// read to its end first, so that an older answer never counts for this order.
+///
+/// Without an answer yet this fails with `TimedOut`; the next exchange finds the
+/// limit in the log and only reads.
+pub(super) async fn limit(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    limit: &Limit,
+    device: &str,
+    position: &mut Position,
+) -> io::Result<Outcome> {
+    let log = Object::SystemLog;
+    let next = position.next;
+    let start = position.evidence_from.map_or(next, |from| from.min(next));
+    let mut entries = Vec::new();
+    match read_pages(stream, log, device, start, &mut entries).await? {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(invalid(
+                "the gateway's log holds more than one exchange reads; order its system log first",
+            ));
+        }
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
+    }
+    let end = entries.last().map_or(next, |last| last.record + 1);
+    let first = *position.evidence_from.get_or_insert(end);
+    let read = |entries: &[LogEntry]| {
+        let own = entries.partition_point(|e| e.record < first);
+        control::evidence(limit, &entries[own..])
+    };
+    let mut found = read(&entries);
+    let resumed = found.sent.is_some();
+    if !resumed
+        && let Answer::Refused(refusal) = send_order(stream, &Trigger::Limit(*limit)).await?
+    {
+        return Ok(Outcome::Refused(refusal));
+    }
+    let mut settled = false;
+    for attempt in 0..ANSWER_READS {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        if read_pages(stream, log, device, start, &mut entries)
+            .await?
+            .is_err()
+        {
+            break;
+        }
+        let seen = read(&entries);
+        // The gateway may still be sending to another device, so a confirmation
+        // counts once a second look finds nothing new.
+        settled = match seen.verdict {
+            Some(Verdict::Refused(_)) => true,
+            Some(Verdict::Confirmed(_)) => seen == found,
+            None => false,
         };
-        let full = page.len() == MAX_LOG_ENTRIES;
-        if let Some(last) = page.last() {
-            next = last.record + 1;
-        }
-        for e in page {
-            entries.push(entry(e)?);
-        }
-        if !full {
+        found = seen;
+        if settled {
             break;
         }
     }
-    Ok(Outcome::Read(Reading::Log { log, entries }))
+    let sent = found
+        .sent
+        .ok_or_else(|| invalid("the gateway took the limit, but its log shows none sent"))?;
+    if !settled && !resumed {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the limit was sent and the device has not answered yet; the next run reads its answer",
+        ));
+    }
+    let answered = match found.verdict {
+        Some(Verdict::Confirmed(mark)) => Some((true, mark.try_into()?)),
+        Some(Verdict::Refused(mark)) => Some((false, mark.try_into()?)),
+        None => None,
+    };
+    entries.retain(|e| e.record >= next);
+    Ok(Outcome::Limit {
+        entries: stored(entries)?,
+        evidence: Evidence {
+            sent: sent.try_into()?,
+            answered,
+        },
+    })
 }
 
 /// The event codes the operator watches: `GWAD_ALARM_EVENTS`, comma-separated
@@ -193,21 +350,38 @@ fn parse_watched(list: &str) -> Result<Vec<String>> {
 }
 
 impl Worker {
-    /// The first log record the desk does not hold yet.
-    pub(crate) async fn log_start(&mut self, kind: Kind) -> Result<u64> {
+    /// Where this order's exchange starts to read.
+    pub(crate) async fn log_start(&mut self, kind: Kind) -> Result<Position> {
         let log = match kind {
-            Kind::SystemLog => "system",
+            Kind::SystemLog | Kind::Limit => "system",
             Kind::CalibrationLog => "calibration",
-            _ => return Ok(0),
+            _ => return Ok(Position::default()),
         };
-        let next: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(max(sequence)+1,0) FROM gwad.gateway_log WHERE gateway_id=$1 AND log=$2",
+        let (next, evidence_from): (i64, Option<i64>) = sqlx::query_as(
+            "SELECT (SELECT COALESCE(max(sequence)+1,0) FROM gwad.gateway_log WHERE gateway_id=$1 AND log=$2),
+                    (SELECT evidence_from FROM gwad.limits WHERE job_id=$3)",
         )
         .bind(self.gateway_id)
         .bind(log)
+        .bind(self.id)
         .fetch_one(&mut self.store.db)
         .await?;
-        Ok(next.try_into()?)
+        Ok(Position {
+            next: next.try_into()?,
+            evidence_from: evidence_from.map(TryInto::try_into).transpose()?,
+        })
+    }
+
+    /// Keep where the evidence starts after an exchange that brought no outcome.
+    pub(crate) async fn keep_position(&mut self, position: &Position) -> Result<()> {
+        if let Some(from) = position.evidence_from {
+            sqlx::query("UPDATE gwad.limits SET evidence_from=$2 WHERE job_id=$1")
+                .bind(self.id)
+                .bind(i64::try_from(from)?)
+                .execute(&mut self.store.db)
+                .await?;
+        }
+        Ok(())
     }
 }
 
@@ -246,45 +420,11 @@ async fn record_watching(
             }
         }
         Reading::Log { log, entries } => {
-            sqlx::query(
-                "INSERT INTO gwad.gateway_log(gateway_id,log,sequence,at,code,repetitions,arguments)
-                 SELECT $1,$2,e.sequence,e.at,e.code,e.repetitions,e.arguments::jsonb
-                 FROM unnest($3::bigint[],$4::bigint[],$5::text[],$6::bigint[],$7::text[])
-                      AS e(sequence,at,code,repetitions,arguments)",
-            )
-            .bind(gateway)
-            .bind(log)
-            .bind(entries.iter().map(|e| e.sequence).collect::<Vec<_>>())
-            .bind(entries.iter().map(|e| e.at).collect::<Vec<_>>())
-            .bind(entries.iter().map(|e| e.code.clone()).collect::<Vec<_>>())
-            .bind(entries.iter().map(|e| e.repetitions).collect::<Vec<_>>())
-            .bind(
-                entries
-                    .iter()
-                    .map(|e| json!(e.arguments).to_string())
-                    .collect::<Vec<_>>(),
-            )
-            .execute(&mut *db)
-            .await?;
-            let source = format!("{log}_log");
-            for e in entries {
-                let event = e.code.rsplit_once('.').map_or("", |(event, _)| event);
-                if watched.iter().any(|w| w == event) {
-                    let cause = Some((e.code.as_str(), e.sequence));
-                    alarms.extend(raise(db, gateway, &source, cause, e.at).await?);
-                }
-            }
+            alarms = store_log(db, gateway, log, entries, watched).await?;
         }
     }
     // Events last: writing one takes the outbox lock every writer needs.
-    let actor: String = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT employee FROM gwad.dispatch_attempts WHERE job_id=$1
-                          ORDER BY reserved_at DESC LIMIT 1),'local-cli')",
-    )
-    .bind(order)
-    .fetch_one(&mut *db)
-    .await?;
-    let actor = events::Actor::user(actor);
+    let actor = events::store::dispatcher(db, order).await?;
     if matches!(reading, Reading::State(_)) {
         events::store::state_changed(db, gateway, &actor).await?;
     }
@@ -292,6 +432,49 @@ async fn record_watching(
         events::store::alarm_raised(db, alarm, &actor).await?;
     }
     Ok(())
+}
+
+/// Store log entries and raise the alarms they call for. An erased household's
+/// arguments stay out; the minute covers a limit that was on its way.
+pub(super) async fn store_log(
+    db: &mut PgConnection,
+    gateway: i64,
+    log: &str,
+    entries: &[Entry],
+    watched: &[String],
+) -> Result<Vec<i64>> {
+    let mut alarms = Vec::new();
+    sqlx::query(
+        "INSERT INTO gwad.gateway_log(gateway_id,log,sequence,at,code,repetitions,arguments)
+         SELECT $1,$2,e.sequence,e.at,e.code,e.repetitions,
+             CASE WHEN to_timestamp(e.at) <= (SELECT max(erased_at)+interval '1 minute' FROM gwad.jobs WHERE gateway_id=$1)
+                  THEN '[]' ELSE e.arguments::jsonb END
+         FROM unnest($3::bigint[],$4::bigint[],$5::text[],$6::bigint[],$7::text[])
+              AS e(sequence,at,code,repetitions,arguments)",
+    )
+    .bind(gateway)
+    .bind(log)
+    .bind(entries.iter().map(|e| e.sequence).collect::<Vec<_>>())
+    .bind(entries.iter().map(|e| e.at).collect::<Vec<_>>())
+    .bind(entries.iter().map(|e| e.code.clone()).collect::<Vec<_>>())
+    .bind(entries.iter().map(|e| e.repetitions).collect::<Vec<_>>())
+    .bind(
+        entries
+            .iter()
+            .map(|e| json!(e.arguments).to_string())
+            .collect::<Vec<_>>(),
+    )
+    .execute(&mut *db)
+    .await?;
+    let source = format!("{log}_log");
+    for e in entries {
+        let event = e.code.rsplit_once('.').map_or("", |(event, _)| event);
+        if watched.iter().any(|w| w == event) {
+            let cause = Some((e.code.as_str(), e.sequence));
+            alarms.extend(raise(db, gateway, &source, cause, e.at).await?);
+        }
+    }
+    Ok(alarms)
 }
 
 /// Raise an alarm unless the same cause is already open on this gateway.

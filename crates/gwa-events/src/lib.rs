@@ -117,6 +117,18 @@ impl EventType {
             "de.imsys.gateway.alarm.raised" => {
                 include_str!("../schemas/de.imsys.gateway.alarm.raised.json")
             }
+            "de.imsys.gateway.control-path.tested" => {
+                include_str!("../schemas/de.imsys.gateway.control-path.tested.json")
+            }
+            "de.imsys.gateway.limit.confirmed" => {
+                include_str!("../schemas/de.imsys.gateway.limit.confirmed.json")
+            }
+            "de.imsys.gateway.limit.ended" => {
+                include_str!("../schemas/de.imsys.gateway.limit.ended.json")
+            }
+            "de.imsys.gateway.limit.failed" => {
+                include_str!("../schemas/de.imsys.gateway.limit.failed.json")
+            }
             "de.imsys.gateway.state.changed" => {
                 include_str!("../schemas/de.imsys.gateway.state.changed.json")
             }
@@ -293,6 +305,8 @@ catalogue! {
     /// A gateway reported an invalid clock, or logged an event the operator
     /// watches.
     ALARM_RAISED = "de.imsys.gateway.alarm.raised";
+    /// An order tested a site's control path, with its result and date.
+    CONTROL_PATH_TESTED = "de.imsys.gateway.control-path.tested";
     /// A gateway accepted a delivery order and sends the readings, signed and
     /// encrypted, to the EMT named in its processing profile.
     DELIVERY_ACCEPTED = "de.imsys.gateway.delivery.accepted";
@@ -302,6 +316,12 @@ catalogue! {
     /// An operator replaced a pending order with a successor after the
     /// gateway's target changed. The successor's outcome follows as its own event.
     DELIVERY_SUPERSEDED = "de.imsys.gateway.delivery.superseded";
+    /// The device behind a gateway confirmed a power limit.
+    LIMIT_CONFIRMED = "de.imsys.gateway.limit.confirmed";
+    /// A confirmed limit ran out, or another order replaced or lifted it.
+    LIMIT_ENDED = "de.imsys.gateway.limit.ended";
+    /// A power limit was refused, unanswered or never delivered.
+    LIMIT_FAILED = "de.imsys.gateway.limit.failed";
     /// Everything the desk holds about a gateway, after a state read or an
     /// inventory change. The latest event per gateway replaces all earlier ones.
     STATE_CHANGED = "de.imsys.gateway.state.changed";

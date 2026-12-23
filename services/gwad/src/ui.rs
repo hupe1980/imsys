@@ -6,6 +6,7 @@ use super::{
     store::{
         Job, Kind, Reused, State as JobState, Store,
         inventory::HealthFilter,
+        limit::{self, ControlPath, Failure},
         queue::{DISPATCH_STATES, OrderFilter, STATES},
         receipts::Admission,
         valid_reference,
@@ -30,7 +31,7 @@ use gwa_service::oauth::{
 use gwa_service::{ApiError, Desk, DeskFiles, invalid, problem, unavailable};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use smgw_wan::{ProfileWindow, parse_recipient};
+use smgw_wan::{ProfileWindow, control::Limit, parse_recipient};
 use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -44,9 +45,10 @@ const BASE: &str = "/api/v1";
 
 /// Every path `/api/v1` serves and its methods. The OpenAPI document must list
 /// exactly these (tested below), so the contract and the router cannot drift.
-fn operations() -> [(&'static str, MethodRouter<BoundCallbacks>); 12] {
+fn operations() -> [(&'static str, MethodRouter<BoundCallbacks>); 13] {
     [
         ("/orders", get(queue).post(submit)),
+        ("/queues", get(queues)),
         ("/orders/{id}", get(detail)),
         ("/orders/{id}/dispatches", post(run_job)),
         ("/orders/{id}/dispatches/{number}", get(monitor)),
@@ -391,8 +393,8 @@ async fn employee_access(
             "A dispatcher credential is required.",
         ));
     }
-    // A platform places orders and reads; dispatch and supersede wake or replace
-    // a household's order, and stay a person's decision (constitution P6).
+    // A platform places orders and reads; placing a limit also dispatches it. The
+    // dispatch and supersede operations stay a person's decision (constitution P6).
     let places_order = request.method() == Method::POST
         && request
             .extensions()
@@ -442,8 +444,28 @@ struct Search {
     dispatch_state: Option<String>,
     recipient: Option<String>,
     pin: Option<String>,
+    search: Option<String>,
+    settled_after: Option<String>,
+    #[serde(default)]
+    in_force: bool,
     before: Option<i64>,
     after: Option<i64>,
+}
+
+/// A filter's RFC 3339 instant in Unix seconds.
+fn filter_instant(name: &str, at: Option<&str>) -> std::result::Result<Option<i64>, ApiError> {
+    at.map(|at| OffsetDateTime::parse(at, &Rfc3339).map(OffsetDateTime::unix_timestamp))
+        .transpose()
+        .map_err(|_| invalid(format!("{name} is an RFC 3339 instant.")))
+}
+
+async fn queues(Extension(user): Extension<Operator>) -> Reply {
+    let queues = employee_store(&user)
+        .await?
+        .queues()
+        .await
+        .map_err(service_unavailable)?;
+    Ok(Json(json!(queues)))
 }
 
 async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) -> Reply {
@@ -478,6 +500,13 @@ async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) ->
             "Enter a recipient and a 64-digit SHA-256 fingerprint.",
         ));
     }
+    if q.search
+        .as_deref()
+        .is_some_and(|s| s.is_empty() || s.len() > 256 || s.chars().any(char::is_control))
+    {
+        return Err(invalid("Enter a client reference or a metering point."));
+    }
+    let settled_after = filter_instant("settled_after", q.settled_after.as_deref())?;
     let mut store = employee_store(&user).await?;
     let page = store
         .page(
@@ -487,6 +516,9 @@ async fn queue(Extension(user): Extension<Operator>, Query(q): Query<Search>) ->
                 dispatch_state: q.dispatch_state.as_deref(),
                 recipient,
                 pin: q.pin.as_deref(),
+                search: q.search.as_deref(),
+                settled_after,
+                in_force: q.in_force,
             },
             q.before,
             q.after,
@@ -525,13 +557,8 @@ async fn gateways_page(
         None => None,
         _ => return Err(invalid("Choose active or retired gateways.")),
     };
-    let instant = |name: &str, at: Option<&str>| {
-        at.map(|at| OffsetDateTime::parse(at, &Rfc3339).map(OffsetDateTime::unix_timestamp))
-            .transpose()
-            .map_err(|_| invalid(format!("{name} is an RFC 3339 instant.")))
-    };
-    let contact_before = instant("contact_before", q.contact_before.as_deref())?;
-    let certificate_before = instant("certificate_before", q.certificate_before.as_deref())?;
+    let contact_before = filter_instant("contact_before", q.contact_before.as_deref())?;
+    let certificate_before = filter_instant("certificate_before", q.certificate_before.as_deref())?;
     if q.clock.as_deref().is_some_and(|c| c != "unsynchronized") {
         return Err(invalid("The clock filter is unsynchronized."));
     }
@@ -601,7 +628,15 @@ async fn gateway_detail(
         .installation(id)
         .await
         .map_err(service_unavailable)?
-        .map(|i| json!({"metering_point": i.metering_point, "units": i.units}));
+        .map(|i| {
+            json!({
+                "metering_point": i.metering_point,
+                "units": i.units,
+                "control_path": i.control_path.map(ControlPath::as_str),
+                "relay_contacts": i.relay_contacts,
+                "zero_feed_in_since": i.zero_feed_in_since,
+            })
+        });
     Ok(Json(json!({
         "name": current.route.name,
         "recipient": hex(&id),
@@ -609,6 +644,7 @@ async fn gateway_detail(
         "active": current.active,
         "pin": current.route.pin,
         "tr_edition": current.route.tr_edition,
+        "tr_certificate": current.route.tr_certificate,
         "certificate_expires": current.route.certificate_expires,
         "history": history,
         "installation": installation,
@@ -741,6 +777,25 @@ fn order_url(id: i64) -> String {
     format!("{BASE}/orders/{id}")
 }
 
+/// Times are the gateway's, in UTC seconds like the order's others.
+fn describe_limit(order: &limit::Order) -> Value {
+    let cap = order.request.limit.cap;
+    json!({
+        "direction": order.request.limit.direction.as_str(),
+        "max_power_watts": cap.map(|c| c.watts),
+        "duration_seconds": cap.map(|c| c.seconds),
+        "test": order.request.test,
+        "control_path": order.control_path.as_str(),
+        "sent_at": order.sent.map(|m| m.at),
+        "sent_sequence": order.sent.map(|m| m.record),
+        "answered_at": order.answered.map(|m| m.at),
+        "answered_sequence": order.answered.map(|m| m.record),
+        "ends_at": order.ends_at,
+        "ended_at": order.ended_at,
+        "end_reason": order.end_reason,
+    })
+}
+
 fn describe(job: Job) -> Json<Value> {
     let mut obj = json!({
         "id": job.id.to_string(),
@@ -757,18 +812,23 @@ fn describe(job: Job) -> Json<Value> {
         "metering_point": job.metering_point,
         "client_reference": job.client_reference,
         "erased": job.erased,
+        "created_at": job.created_at,
+        "limit": job.limit.as_ref().map(describe_limit),
     });
     obj["state"] = match job.state {
         JobState::Pending => json!("pending"),
         JobState::Accepted => json!("accepted"),
         JobState::Completed => json!("completed"),
         JobState::Failed(refusal) => {
-            obj["failure"] = json!(if refusal.is_meter_unavailable() {
-                "meter_unavailable"
+            let code = refusal.as_ref().map(ToString::to_string);
+            obj["failure"] = json!(if job.kind == Kind::Limit {
+                Failure::of(code.as_deref()).as_str().replace('-', "_")
+            } else if refusal.is_some_and(|r| r.is_meter_unavailable()) {
+                "meter_unavailable".into()
             } else {
-                "refused"
+                "refused".into()
             });
-            obj["refusal"] = json!(refusal.to_string());
+            obj["refusal"] = json!(code);
             json!("failed")
         }
         JobState::Superseded {
@@ -888,6 +948,30 @@ struct NewOrder {
     revision: i64,
     kind: String,
     window_start: Option<i64>,
+    limit: Option<NewLimit>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewLimit {
+    direction: String,
+    max_power_watts: Option<u32>,
+    duration_seconds: Option<u32>,
+    #[serde(default)]
+    test: bool,
+}
+
+impl NewLimit {
+    fn request(&self) -> std::io::Result<limit::Request> {
+        Ok(limit::Request {
+            limit: Limit::new(
+                self.direction.parse()?,
+                self.max_power_watts,
+                self.duration_seconds,
+            )?,
+            test: self.test,
+        })
+    }
 }
 
 /// The reference in `Idempotency-Key`: an RFC 8941 string (`"ref"`), as the IETF
@@ -936,6 +1020,7 @@ fn reference(headers: &HeaderMap, body: &NewOrder) -> std::result::Result<(), Ap
 
 async fn submit(
     Extension(user): Extension<Operator>,
+    State(callbacks): State<BoundCallbacks>,
     headers: HeaderMap,
     input: std::result::Result<Json<NewOrder>, JsonRejection>,
 ) -> std::result::Result<Response, ApiError> {
@@ -947,12 +1032,23 @@ async fn submit(
     })?;
     reference(&headers, &input)?;
     let kind = Kind::parse(&input.kind).ok_or_else(|| {
-        invalid("Choose historic, on_demand, state, system_log or calibration_log as the kind.")
+        invalid(
+            "Choose historic, on_demand, state, system_log, calibration_log or limit as the kind.",
+        )
     })?;
     if kind.delivers() != input.window_start.is_some() {
         return Err(invalid(
             "window_start belongs to historic and on_demand orders, and they need it.",
         ));
+    }
+    let limit = input
+        .limit
+        .as_ref()
+        .map(NewLimit::request)
+        .transpose()
+        .map_err(invalid)?;
+    if (kind == Kind::Limit) != limit.is_some() {
+        return Err(invalid("limit belongs to limit orders, and they need it."));
     }
     let window = input
         .window_start
@@ -965,16 +1061,30 @@ async fn submit(
     }
     let id = parse_recipient(&input.recipient).map_err(|_| not_found())?;
     let mut store = employee_store(&user).await?;
-    let job = store
-        .submit(
-            &input.client_reference,
-            id,
-            Some(input.revision),
-            kind,
-            window,
-        )
-        .await
-        .map_err(operation_error)?;
+    let (reference, revision) = (&input.client_reference, Some(input.revision));
+    let job = match limit {
+        Some(request) => store.submit_limit(reference, id, revision, request).await,
+        None => store.submit(reference, id, revision, kind, window).await,
+    }
+    .map_err(operation_error)?;
+    // A platform's limit cannot wait for a person. Repeating the request after a
+    // refusal here finds the stored order and dispatches it.
+    if user.account && kind == Kind::Limit {
+        let admission = store
+            .accept_dispatch(job.id, 0, &callbacks)
+            .await
+            .map_err(service_unavailable)?;
+        match admission {
+            Admission::Accepted(_) => {}
+            Admission::Conflict if callbacks.is_empty() => {
+                return Err(unavailable(
+                    "The limit is stored but cannot be sent: the desk holds no callback listener. Repeat the request.",
+                )
+                .retry_after(5));
+            }
+            refused => return Err(refused_dispatch(&refused, job.id, &callbacks)),
+        }
+    }
     // A repeat returns the original acknowledgement, status included (REF-4).
     Ok((
         StatusCode::CREATED,
@@ -1033,33 +1143,41 @@ async fn run_job(
             )
                 .into_response())
         }
-        Admission::NotFound => Err(not_found()),
-        Admission::Unauthorized => Err(problem(
+        refused => Err(refused_dispatch(&refused, id, &callbacks)),
+    }
+}
+
+/// Why a dispatch was not admitted.
+fn refused_dispatch(admission: &Admission, id: i64, callbacks: &BoundCallbacks) -> ApiError {
+    match admission {
+        Admission::NotFound => not_found(),
+        Admission::Unauthorized => problem(
             StatusCode::UNAUTHORIZED,
             "Sign in with a current employee credential.",
-        )),
-        Admission::Forbidden => Err(problem(
+        ),
+        Admission::Forbidden => problem(
             StatusCode::FORBIDDEN,
             "A dispatcher credential is required.",
-        )),
-        Admission::Conflict => Err(problem(
+        ),
+        Admission::Conflict if callbacks.is_empty() => problem(
             StatusCode::CONFLICT,
-            if callbacks.is_empty() {
-                "Callback listener unavailable. Restore the configured listener, then refresh this order."
-            } else {
-                "Refresh this order to review its latest receipt and commissioned target."
-            },
+            "Callback listener unavailable. Restore the configured listener, then refresh this order.",
         )
-        .location(order_url(id))),
-        Admission::Busy => Err(unavailable(
-            "This order is busy. Retry the same dispatch decision in one second.",
+        .location(order_url(id)),
+        Admission::Conflict => problem(
+            StatusCode::CONFLICT,
+            "Refresh this order to review its latest receipt and commissioned target.",
         )
-        .retry_after(1)),
-        Admission::Full => Err(problem(
+        .location(order_url(id)),
+        Admission::Full => problem(
             StatusCode::TOO_MANY_REQUESTS,
             "The dispatch queue is full. Retry this decision in five seconds.",
         )
-        .retry_after(5)),
+        .retry_after(5),
+        Admission::Busy | Admission::Accepted(_) => {
+            unavailable("This order is busy. Retry the same dispatch decision in one second.")
+                .retry_after(1)
+        }
     }
 }
 
@@ -1126,6 +1244,7 @@ mod tests {
             revision: 1,
             kind: "historic".into(),
             window_start: Some(0),
+            limit: None,
         }
     }
 
@@ -1319,6 +1438,35 @@ mod tests {
             // A desk without an issuer serves no platform account.
             assert_eq!(metadata["authorization_servers"], json!([]));
             assert_eq!(metadata["bearer_methods_supported"], json!(["header"]));
+        }
+    }
+
+    #[test]
+    fn a_limit_body_caps_for_a_time_or_lifts() {
+        let limit = |body: Value| {
+            serde_json::from_value::<NewLimit>(body)
+                .map_err(std::io::Error::from)
+                .and_then(|l| l.request())
+        };
+        let cap =
+            json!({"direction": "consumption", "max_power_watts": 4200, "duration_seconds": 900});
+        assert!(!limit(cap).unwrap().test);
+        assert!(
+            limit(json!({"direction": "production"}))
+                .unwrap()
+                .limit
+                .cap
+                .is_none()
+        );
+        for bad in [
+            json!({"max_power_watts": 4200, "duration_seconds": 900}),
+            json!({"direction": "both"}),
+            json!({"direction": "consumption", "max_power_watts": 4200}),
+            json!({"direction": "consumption", "max_power_watts": 4.2, "duration_seconds": 900}),
+            json!({"direction": "consumption", "max_power_watts": -1, "duration_seconds": 900}),
+            json!({"direction": "consumption", "device": "x"}),
+        ] {
+            assert!(limit(bad.clone()).is_err(), "{bad}");
         }
     }
 

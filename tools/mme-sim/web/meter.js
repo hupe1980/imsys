@@ -3,6 +3,7 @@ import {
   api,
   esc,
   facts,
+  icon,
   notice,
   onForm,
   refresh,
@@ -14,41 +15,18 @@ import {
 
 const depths = { day: 730, week: 104, month: 24, year: 2 };
 
-function chart(samples) {
-  const canvas = $("#trend");
-  const width = canvas.clientWidth,
-    height = canvas.clientHeight,
-    ratio = devicePixelRatio;
-  canvas.width = width * ratio;
-  canvas.height = height * ratio;
-  const ctx = canvas.getContext("2d");
-  ctx.scale(ratio, ratio);
+/** The register over time, as a line that takes the page's chart colour. */
+function trend(samples) {
   const first = samples[0],
     last = samples.at(-1);
-  const x = (p) =>
-    4 + ((width - 8) * (p.utc - first.utc)) / Math.max(1, last.utc - first.utc);
-  const y = (p) =>
-    height -
-    5 -
-    ((height - 10) * (p.dwh - first.dwh)) / Math.max(1, last.dwh - first.dwh);
-  ctx.strokeStyle = "#43675f";
-  for (const fraction of [0.1, 0.5, 0.9]) {
-    ctx.beginPath();
-    ctx.moveTo(0, height * fraction);
-    ctx.lineTo(width, height * fraction);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = "#c6ef96";
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  samples.forEach((p, i) =>
-    i ? ctx.lineTo(x(p), y(p)) : ctx.moveTo(x(p), y(p)),
+  const across = Math.max(1, last.utc - first.utc),
+    up = Math.max(1, last.dwh - first.dwh);
+  const points = samples.map(
+    (p) =>
+      `${((p.utc - first.utc) / across) * 100},${98 - ((p.dwh - first.dwh) / up) * 96}`,
   );
-  ctx.stroke();
-  ctx.fillStyle = "#dcffb8";
-  ctx.beginPath();
-  ctx.arc(x(last), y(last), 3.5, 0, 2 * Math.PI);
-  ctx.fill();
+  const summary = `Cumulative import from ${wh(first.dwh)} to ${wh(last.dwh)} Wh over the readings listed below`;
+  return `<svg class="trend" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="${summary}"><polyline points="${points.join(" ")}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
 async function display(q) {
@@ -63,7 +41,6 @@ async function display(q) {
   return {
     html:
       title(
-        "mME / History",
         "Consumer display",
         "Inspect energy imported during a completed display period.",
       ) +
@@ -73,10 +50,10 @@ async function display(q) {
         .map((s) => `<option ${s === period ? "selected" : ""}>${s}</option>`)
         .join("")}</select></label>
     <label>Periods ago<input type="number" min="1" max="${depths[period]}" name="age" value="${esc(age)}" required></label><button type="submit">Show consumption</button></form></section>
-    <section class="instrument"><div class="label">${esc(age)} ${esc(period)} period(s) ago · import</div>${
+    <section class="panel"><p class="hint">${esc(age)} ${esc(period)} period(s) ago · import</p>${
       reading
         ? `<div class="metric">${wh(reading.dwh)} <small>Wh</small></div><time>${utc(reading.start)} — ${utc(reading.end)}</time>`
-        : `<h2 class="display-empty">History unavailable</h2><p class="hint">This meter has no complete reading for the selected period.</p>`
+        : `<h2>History unavailable</h2><p class="hint">This meter has no complete reading for the selected period.</p>`
     }</section>
     <section class="panel"><div class="panel-head"><h2>Display history</h2></div><p class="hint">Periods start at ${utc(origin)}.</p>
     ${writable ? `<details id="clear-history"><summary>Review display reset</summary><p class="control-note">Clear all day, week, month and year values at ${utc(reviewed)}. Each period starts collecting again from this time. The lifetime register and gateway readings stay available.</p><form class="actions" id="confirm-clear"><button type="submit">Clear display history</button><button type="button" id="cancel-clear">Cancel</button></form></details>` : ""}</section>`,
@@ -109,8 +86,8 @@ async function display(q) {
 
 export const workspace = "Meter simulator";
 export const nav = [
-  ["register", "∿", "Meter register"],
-  ["display", "▦", "Consumer display"],
+  ["register", "bars", "Meter register"],
+  ["display", "grid", "Consumer display"],
 ];
 
 export async function render(page, q) {
@@ -122,12 +99,11 @@ export async function render(page, q) {
   return {
     html:
       title(
-        "mME / Simulator",
         "Meter register",
         "Imported active energy · OBIS 1-0:1.8.0",
       ) +
-      `<section class="instrument"><div class="split"><div><div class="label">Cumulative import</div><div class="metric">${wh(last.dwh)} <small>Wh</small></div></div><time>${utc(last.utc)}</time></div>
-    <canvas id="trend" class="canvas" aria-label="Cumulative import over the readings listed below" role="img"></canvas>
+      `<section class="panel"><div class="split"><div><p class="hint">Cumulative import</p><div class="metric">${wh(last.dwh)} <small>Wh</small></div></div><time>${utc(last.utc)}</time></div>
+    ${trend(samples)}
     <div class="split hint"><span>${utc(samples[0].utc)}</span><span>${samples.length} retained reading${samples.length === 1 ? "" : "s"}</span></div></section>
     <div class="grid"><section class="panel"><div class="panel-head"><h2>Advance the meter</h2></div>${
       m.writable
@@ -144,9 +120,8 @@ export async function render(page, q) {
         ["Clock", "Simulated UTC"],
       ],
     )}</section></div>
-    <section class="panel"><div class="panel-head"><h2>Register history</h2><a href="#display">Consumer display →</a></div>${table(["Meter time (UTC)", "Import (Wh)", "Change (Wh)"], samples.map((s, i) => [utc(s.utc), wh(s.dwh), i ? wh(s.dwh - samples[i - 1].dwh) : "—"]).reverse(), "No readings")}</section>`,
+    <section class="panel"><div class="panel-head"><h2>Register history</h2><a href="#display">Consumer display ${icon("chevron")}</a></div>${table(["Meter time (UTC)", "Import (Wh)", "Change (Wh)"], samples.map((s, i) => [utc(s.utc), wh(s.dwh), i ? wh(s.dwh - samples[i - 1].dwh) : "—"]).reverse(), "No readings")}</section>`,
     bind() {
-      chart(samples);
       if (!m.writable) return;
       const f = $("#advance");
       f.oninput = () => {

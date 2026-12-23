@@ -2,64 +2,57 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { api, DeskError, data, type Schemas } from "../api/client";
 import { useAction, useFeedback } from "../feedback";
-import { utc } from "../format";
+import { slot, utcDay, watts } from "../format";
 import { go, link } from "../route";
 import { useUser } from "../session";
 import {
   ActionLink,
   Actions,
   Actor,
-  Back,
+  Ask,
   Button,
-  dispatchStates,
+  Disclosure,
+  type Fact,
   Facts,
+  Failure,
   Field,
   Hex,
   isOpen,
-  kinds,
+  Loading,
   Note,
+  Onward,
+  Pages,
   Panel,
-  Pill,
+  State,
   Table,
+  Time,
   Title,
 } from "../ui";
+import { t } from "../words";
 import { orderLink } from "./Orders";
-import { Loading, Unavailable } from "./Unavailable";
+import { Unavailable } from "./Unavailable";
 
 type Receipt = Schemas["Receipt"];
 
-const reasons: Record<string, string> = {
-  delivery_unknown: "The previous worker stopped before it could confirm delivery.",
-  transport_unavailable:
-    "The gateway exchange could not finish. The worker will retry automatically.",
-  expired: "The ten-minute dispatch window ended.",
-  attempts_exhausted:
-    "All three reservations were used. Check gateway reception before another dispatch.",
-  authority_changed: "The authorizing employee’s grant or assignment changed.",
-  target_changed:
-    "The target was unavailable at reservation. Ask the commissioning administrator to verify the gateway revision, callback and certificate bundle.",
-  external_completion: "Another execution completed this order.",
-  invalid_answer:
-    "The gateway’s answer was too large, malformed or from another device. Nothing was stored.",
-  superseded: "A successor replaced this order. Open the successor to review its target.",
-};
-
-function ReceiptFacts({ receipt: r }: { receipt: Receipt }) {
+export function ReceiptFacts({ receipt: r }: { receipt: Receipt }) {
+  const reason = r.reason ? t.receipt.reasons[r.reason] : undefined;
   return (
     <>
       <Facts
         items={[
-          ["Dispatch status", <Pill key="s" state={r.state} />],
-          ["Authorized by", <Actor key="a" label={r.employee} id={r.employee_id} />],
-          ["Reservations", `${r.attempts} of ${r.max_attempts}`],
-          ["Authorized", utc(r.accepted_at)],
-          ["Dispatch deadline", utc(r.expires_at)],
-          ...((["queued", "retry_wait"].includes(r.state) && r.next_eligible_at != null
-            ? [[r.state === "queued" ? "Ready since" : "Next eligible", utc(r.next_eligible_at)]]
-            : []) as [string, ReactNode][]),
+          [t.receipt.status, <State key="s" state={r.state} />],
+          [t.receipt.by, <Actor key="a" label={r.employee} id={r.employee_id} />],
+          [t.receipt.reservations, t.receipt.of(r.attempts, r.max_attempts)],
+          [t.receipt.authorized, <Time key="t" at={r.accepted_at} />],
+          [t.receipt.deadline, <Time key="d" at={r.expires_at} />],
+          ["queued", "retry_wait"].includes(r.state) &&
+            r.next_eligible_at != null && [
+              r.state === "queued" ? t.receipt.ready : t.receipt.next,
+              <Time key="n" at={r.next_eligible_at} />,
+            ],
         ]}
       />
-      {r.reason && reasons[r.reason] ? <Note>{reasons[r.reason]}</Note> : null}
+      {reason ? <Note tone={r.state === "stopped" ? "critical" : undefined}>{reason}</Note> : null}
     </>
   );
 }
@@ -94,7 +87,7 @@ export function ReceiptPanel({
         setInterrupted(false);
         if (r.state !== last.current.state || r.attempts !== last.current.attempts) {
           delay.current = 1000;
-          announce(`Receipt #${r.number}: ${dispatchStates[r.state]}`);
+          announce(t.receipt.changed(r.number, t.dispatchStates[r.state]));
           if (!isOpen(r.state)) client.invalidateQueries({ queryKey: ["order", order] });
         } else {
           delay.current = Math.min(delay.current * 2, 8000);
@@ -119,24 +112,21 @@ export function ReceiptPanel({
   });
   const receipt = live.data ?? initial;
   return (
-    <Panel>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <Panel
+      title={
         <h2
           id="receipt-heading"
           tabIndex={-1}
           data-number={receipt.number}
-          className="text-xl font-semibold"
+          className="text-title2 font-semibold"
         >
-          Dispatch receipt #{receipt.number}
+          {t.receipt.heading(receipt.number)}
         </h2>
-        {aside}
-      </div>
+      }
+      aside={aside}
+    >
       <ReceiptFacts receipt={receipt} />
-      {interrupted ? (
-        <p className="mt-3 text-sm text-muted">
-          Live updates interrupted. Refresh to check this receipt.
-        </p>
-      ) : null}
+      {interrupted ? <Note>{t.receipt.interrupted}</Note> : null}
     </Panel>
   );
 }
@@ -160,11 +150,13 @@ export function ReceiptView({
       ),
   });
   if (receipt.error) return <Unavailable error={receipt.error} page={`order/${id}`} />;
-  if (!receipt.data) return <Loading />;
+  if (!receipt.data) return <Loading rows={6} />;
   return (
     <>
-      <Back href={link(`order/${id}`, query)}>{`Order #${id}`}</Back>
-      <Title kicker={`GWA / Order #${id}`}>Dispatch authorization</Title>
+      <Onward back href={link(`order/${id}`, query)}>
+        {t.order.title(id)}
+      </Onward>
+      <Title>{t.receipt.title}</Title>
       <ReceiptPanel order={id} initial={receipt.data} />
     </>
   );
@@ -199,51 +191,197 @@ function Renewal({
         }),
       );
       go(link(`order/${successor.id}`, query));
-      announce("Successor order placed");
+      announce(t.renewal.placed);
     });
   };
   const g = route.data;
   return (
-    <details onToggle={(event) => setOpen(event.currentTarget.open)} className="mt-4">
-      <summary className="cursor-pointer font-medium text-accent">
-        Review replacement revision
-      </summary>
-      <div aria-live="polite" className="mt-3">
+    <Disclosure summary={t.renewal.review} onOpen={setOpen}>
+      <div aria-live="polite">
         {!open ? null : route.error ? (
-          <p>{route.error.message}</p>
+          <Failure error={route.error} retry={() => route.refetch()} />
         ) : !g ? (
-          <p>Checking the current revision…</p>
+          <p>{t.renewal.checking}</p>
         ) : !g.active || g.revision === order.revision ? (
-          <p>Refresh the order to review its current target.</p>
+          <p>{t.renewal.stale}</p>
         ) : (
           <>
-            <Note>
-              Place a successor for the same order using the active revision. The current order will
-              be marked superseded.
-            </Note>
-            <div className="mt-4">
-              <Facts
-                items={[
-                  ["New revision", g.revision],
-                  ["Peer SHA-256", <Hex key="p">{g.pin}</Hex>],
-                ]}
-              />
-            </div>
+            <p className="measure mb-3">{t.renewal.explain}</p>
+            <Facts
+              items={[
+                [t.renewal.revision, g.revision],
+                [t.order.pin, <Hex key="p">{g.pin}</Hex>],
+              ]}
+            />
             <form
-              className="mt-4 flex max-w-xl flex-col gap-4"
+              className="mt-4 flex max-w-xl flex-col items-start gap-3"
               onSubmit={(event) => replace(event, g.revision)}
             >
-              <Field label="Reason" name="reason" required maxLength={256} />
-              <div>
-                <Button type="submit" pending={pending}>
-                  Place successor order
-                </Button>
-              </div>
+              <Field label={t.order.reason} name="reason" required maxLength={256} />
+              <Button type="submit" pending={pending}>
+                {t.renewal.submit}
+              </Button>
             </form>
           </>
         )}
       </div>
-    </details>
+    </Disclosure>
+  );
+}
+
+/** What an order asks for: a limit, three quarter-hours or a day. An order that reads the gateway names nothing. */
+function asked(order: Pick<Schemas["Order"], "kind" | "window_start" | "limit">): (Fact | false)[] {
+  const { kind, window_start: start, limit } = order;
+  if (limit) {
+    const { max_power_watts: power, duration_seconds: seconds } = limit;
+    return [
+      [t.order.limits.direction, t.order.limits.directions[limit.direction]],
+      [t.order.limits.power, power == null ? t.order.limits.lifted : watts(power)],
+      seconds != null && [t.order.limits.duration, `${seconds / 60}\u00a0min`],
+      [t.order.limits.path, t.gateway.paths[limit.control_path]],
+      limit.test && [t.order.limits.test, t.order.limits.testing],
+    ];
+  }
+  if (start == null) return [];
+  if (kind !== "historic") return [[t.order.ordered, t.order.utcDay(utcDay(start))]];
+  return [
+    [
+      t.order.firstSlot,
+      <Time key="f" at={start}>
+        {slot(start)}
+      </Time>,
+    ],
+    [
+      t.order.lastSlot,
+      <Time key="l" at={start + 1800}>
+        {slot(start + 1800)}
+      </Time>,
+    ],
+  ];
+}
+
+/** What the gateway's log proves about a limit, and whether it still holds. */
+function LimitOutcome({
+  order: j,
+  limit,
+  writable,
+}: {
+  order: Schemas["OrderDetail"];
+  limit: Schemas["Limit"];
+  writable: boolean;
+}) {
+  const words = t.order.limits;
+  const failed = j.state === "failed";
+  const [title, detail] = failed
+    ? (words.failures[j.failure ?? ""] ?? [t.states.failed, ""])
+    : limit.max_power_watts == null
+      ? [words.free, words.freeDetail]
+      : limit.ended_at == null
+        ? [words.active, words.activeDetail]
+        : [words.over, words.overDetail];
+  const logged = (at: number, entry: number | null) => (
+    <span key="l" className="flex flex-wrap gap-x-2">
+      <Time at={at} />
+      {entry == null ? null : <span className="text-text-2">{words.entry(entry)}</span>}
+    </span>
+  );
+  return (
+    <Panel
+      title={title}
+      aside={j.refusal ? <span className="text-text-2">{t.order.refusal(j.refusal)}</span> : null}
+    >
+      <Note tone={failed ? "critical" : "done"}>{detail}</Note>
+      <div className="mt-3">
+        <Facts
+          items={[
+            limit.sent_at != null && [words.sent, logged(limit.sent_at, limit.sent_sequence)],
+            limit.answered_at != null && [
+              failed ? words.declined : words.confirmed,
+              logged(limit.answered_at, limit.answered_sequence),
+            ],
+            limit.ends_at != null &&
+              limit.ended_at == null && [words.ends, <Time key="e" at={limit.ends_at} />],
+            limit.ended_at != null && [
+              words.ended,
+              <span key="x" className="flex flex-wrap gap-x-2">
+                <Time at={limit.ended_at} />
+                {limit.end_reason ? (
+                  <span className="text-text-2">{words.ends_by[limit.end_reason]}</span>
+                ) : null}
+              </span>,
+            ],
+          ]}
+        />
+      </div>
+      {j.active && writable ? (
+        <Actions>
+          <ActionLink href={link("new", { recipient: j.recipient, kind: "limit" })}>
+            {t.order.reorder}
+          </ActionLink>
+        </Actions>
+      ) : null}
+    </Panel>
+  );
+}
+
+/** What became of the order, and what to do about it. */
+export function Outcome({
+  order: j,
+  writable,
+}: {
+  order: Schemas["OrderDetail"];
+  writable: boolean;
+}) {
+  if (j.kind === "limit")
+    // An erasure takes the limit; the order's facts say so.
+    return j.limit && ["completed", "failed"].includes(j.state) ? (
+      <LimitOutcome order={j} limit={j.limit} writable={writable} />
+    ) : null;
+  if (j.state === "accepted")
+    return (
+      <Panel title={t.order.delivery}>
+        <Note tone="done">{t.order.deliveryDetail}</Note>
+      </Panel>
+    );
+  if (j.state === "completed")
+    return (
+      <Panel title={t.order.stored}>
+        <Note tone="done">{t.order.storedDetail}</Note>
+        <Actions>
+          <ActionLink href={link(`gateway/${j.recipient}`)}>
+            {j.kind === "state" ? t.order.openState : t.order.openLog}
+          </ActionLink>
+        </Actions>
+      </Panel>
+    );
+  if (j.state !== "failed") return null;
+  const meter = j.failure === "meter_unavailable";
+  return (
+    <Panel
+      title={meter ? t.order.meterUnavailable : t.order.refused}
+      aside={j.refusal ? <span className="text-text-2">{t.order.refusal(j.refusal)}</span> : null}
+    >
+      <Note tone="critical">
+        {meter
+          ? t.order.meterUnavailableDetail
+          : j.window_start == null
+            ? t.order.refusedRead
+            : t.order.refusedDelivery}
+      </Note>
+      {j.active && writable && j.window_start != null ? (
+        <Actions>
+          <ActionLink
+            href={link("new", {
+              recipient: j.recipient,
+              kind: j.kind,
+              first: String(j.window_start),
+            })}
+          >
+            {t.order.reorder}
+          </ActionLink>
+        </Actions>
+      ) : null}
+    </Panel>
   );
 }
 
@@ -272,7 +410,7 @@ export function Order({ id, query }: { id: string; query: URLSearchParams }) {
     }
   });
   if (order.error) return <Unavailable error={order.error} page={`order/${id}`} />;
-  if (!order.data) return <Loading />;
+  if (!order.data) return <Loading rows={8} />;
   const j = order.data;
   const listFilters = new URLSearchParams(query);
   listFilters.delete("receipts_before");
@@ -297,10 +435,7 @@ export function Order({ id, query }: { id: string; query: URLSearchParams }) {
             throw error;
           }
           if (error.status === 503 && error.retryAfter) throw error;
-          if (error.status === 0 || error.status >= 500)
-            throw Error(
-              "Dispatch acknowledgment unavailable. Refresh this order to check its receipt. Repeating this reviewed decision is safe.",
-            );
+          if (error.status === 0 || error.status >= 500) throw Error(t.order.unconfirmed);
         }
         throw error;
       }
@@ -310,209 +445,162 @@ export function Order({ id, query }: { id: string; query: URLSearchParams }) {
       } else {
         focusReceipt.current = true;
       }
-      announce(`Receipt #${receipt.number} for order #${id}: ${dispatchStates[receipt.state]}`);
+      announce(t.order.dispatched(receipt.number, id, t.dispatchStates[receipt.state]));
     });
 
   return (
     <>
-      <Back href={link("orders", listFilters)}>Orders</Back>
+      <Onward back href={link("orders", listFilters)}>
+        {t.orders.title}
+      </Onward>
       <Title
-        kicker={`GWA / ${kinds[j.kind]}`}
-        detail={j.gateway_name || j.recipient}
-        action={<Pill state={pending_ && !dispatchable ? "changed" : j.state} />}
-      >
-        {`Order #${j.id}`}
-      </Title>
-      <Panel
-        title="Order"
-        aside={
+        detail={
+          <span className="flex flex-wrap items-center gap-2">
+            <State state={pending_ && !dispatchable ? "changed" : j.state} />
+            {t.kinds[j.kind]} · {j.gateway_name || j.recipient}
+          </span>
+        }
+        action={
           j.can_dispatch ? (
-            <Button tone="primary" pending={pending} onPress={dispatch}>
-              {j.receipt ? "Authorize another dispatch" : "Dispatch order"}
-            </Button>
+            <Ask
+              action={j.receipt ? t.order.dispatchAgain : t.order.dispatch}
+              question={t.order.ask(j.id)}
+              confirm={t.order.confirm}
+              pending={pending}
+              onConfirm={dispatch}
+            >
+              <p className="mb-3">{t.order.askDetail}</p>
+              <Facts
+                items={[
+                  [t.order.kind, t.kinds[j.kind]],
+                  [t.order.gateway, j.gateway_name || j.recipient],
+                  [t.order.recipient, j.recipient],
+                  ...asked(j),
+                ]}
+              />
+            </Ask>
           ) : null
         }
       >
+        {t.order.title(j.id)}
+      </Title>
+      {pending_ && dispatchable && !j.callback_available ? (
+        <div className="mb-4">
+          <Note tone="info">{t.order.paused}</Note>
+        </div>
+      ) : null}
+      {pending_ && !dispatchable ? (
+        <Panel title={j.active ? t.order.changedTitle : t.order.retiredTitle}>
+          <p className="measure">
+            {t.order.targets(j.revision)}{" "}
+            {j.active ? t.order.changedDetail(j.current_revision) : t.order.retiredDetail}
+          </p>
+          {j.active && user.writable ? <Renewal id={id} order={j} query={query} /> : null}
+        </Panel>
+      ) : null}
+      <Outcome order={j} writable={user.writable} />
+      {j.successor ? (
+        <Panel title={t.order.replacement}>
+          <Facts
+            items={[
+              [t.order.successor, orderLink(j.successor, query)],
+              [t.order.newPin, <Hex key="p">{j.replacement_pin ?? ""}</Hex>],
+              [
+                t.order.replacedBy,
+                <Actor key="r" label={j.replaced_by ?? ""} id={j.replaced_by_id} />,
+              ],
+              [t.order.reason, j.reason ?? ""],
+            ]}
+          />
+        </Panel>
+      ) : null}
+      <Panel title={t.order.facts}>
         <Facts
           items={[
-            ["Kind", kinds[j.kind]],
-            ["Requested by", <Actor key="c" label={j.created_by} id={j.created_by_id} />],
+            [t.order.kind, t.kinds[j.kind]],
+            [t.order.placed, <Time key="p" at={j.created_at} />],
+            [t.order.requestedBy, <Actor key="c" label={j.created_by} id={j.created_by_id} />],
             [
-              "Recipient",
+              t.order.recipient,
               <a key="r" href={link(`gateway/${j.recipient}`)}>
-                <code>{j.recipient}</code>
+                {j.recipient}
               </a>,
             ],
-            ...((j.metering_point
-              ? [["Metering point", <code key="m">{j.metering_point}</code>]]
-              : []) as [string, ReactNode][]),
-            ...((j.client_reference
-              ? [["Client reference", <code key="x">{j.client_reference}</code>]]
-              : []) as [string, ReactNode][]),
-            ["Submitted revision", j.revision],
-            ...((j.kind === "historic" && j.window_start != null
-              ? [
-                  ["First slot", utc(j.window_start)],
-                  ["Last slot", utc(j.window_start + 1800)],
-                ]
-              : j.window_start != null
-                ? [["Ordered", `UTC day of ${utc(j.window_start).slice(0, 10)}`]]
-                : []) as [string, ReactNode][]),
-            ["Peer SHA-256", <Hex key="p">{j.pin}</Hex>],
-            ...((j.predecessor ? [["Previous order", orderLink(j.predecessor, query)]] : []) as [
-              string,
-              ReactNode,
-            ][]),
+            !!j.metering_point && [t.order.meteringPoint, j.metering_point],
+            !!j.client_reference && [t.order.reference, j.client_reference],
+            [t.order.revision, j.revision],
+            ...asked(j),
+            [t.order.pin, <Hex key="p">{j.pin}</Hex>],
+            !!j.predecessor && [t.order.predecessor, orderLink(j.predecessor, query)],
           ]}
         />
-        <Actions>
-          <a href={link("orders", { state: "pending", recipient: j.recipient, pin: j.pin })}>
-            Pending orders for this certificate →
-          </a>
-        </Actions>
-        {pending_ && dispatchable && !j.callback_available ? (
-          <Note>Dispatch is paused until the callback listener is available.</Note>
+        <p className="mt-3">
+          <Onward href={link("orders", { state: "pending", recipient: j.recipient, pin: j.pin })}>
+            {t.order.samePin}
+          </Onward>
+        </p>
+        {j.erased ? (
+          <Note>
+            <strong className="font-semibold">{t.order.erased}.</strong> {t.order.erasedDetail}
+          </Note>
         ) : null}
       </Panel>
-      {j.erased ? (
-        <Panel title="Metering point erased">
-          <Note>
-            The household's metering point was erased. The dispatch history above stays for the
-            audit trail.
-          </Note>
-        </Panel>
-      ) : null}
-      {j.state === "accepted" ? (
-        <Panel title="Delivery">
-          <p>
-            The gateway accepted this order and delivers the signed, encrypted values directly to
-            its EMT. The GWA never holds them.
-          </p>
-        </Panel>
-      ) : null}
-      {j.state === "completed" ? (
-        <Panel title="Stored">
-          <p>The desk holds what the gateway reported.</p>
-          <Actions>
-            <ActionLink href={link(`gateway/${j.recipient}`)}>
-              {j.kind === "state" ? "Open gateway state" : "Open gateway log"}
-            </ActionLink>
-          </Actions>
-        </Panel>
-      ) : null}
-      {j.state === "failed" ? (
-        <Panel
-          title={j.failure === "meter_unavailable" ? "Meter unavailable" : "Gateway refused"}
-          aside={
-            j.refusal ? (
-              <span className="text-sm text-muted">
-                Refusal <code>{j.refusal}</code>
-              </span>
-            ) : null
-          }
-        >
-          <Note>
-            {j.failure === "meter_unavailable"
-              ? "The gateway could not read its meter. Check the LMN connection before ordering again."
-              : j.window_start == null
-                ? "The gateway refused to report. The desk keeps what it read before."
-                : "The gateway refused this order. Check the gateway's processing profile before ordering again."}
-          </Note>
-          {j.active && user.writable && j.window_start != null ? (
-            <Actions>
-              <ActionLink
-                href={link("new", {
-                  recipient: j.recipient,
-                  kind: j.kind,
-                  first: String(j.window_start),
-                })}
-              >
-                Place a new order
-              </ActionLink>
-            </Actions>
-          ) : null}
-        </Panel>
-      ) : null}
       {j.receipt ? (
         <ReceiptPanel
           key={`${j.receipt.number}:${j.receipt.state}:${j.receipt.attempts}`}
           order={id}
           initial={j.receipt}
-          aside={<ActionLink href={receiptLink(j.receipt.number)}>Open receipt</ActionLink>}
+          aside={<ActionLink href={receiptLink(j.receipt.number)}>{t.receipt.open}</ActionLink>}
         />
       ) : null}
       {cursor || j.receipts.length > 1 ? (
-        <Panel title="Dispatch history">
+        <Panel title={t.order.history}>
           <Table
-            headers={["Receipt", "Status at last refresh", "Authorized by", "Accepted"]}
-            empty="No receipts on this page."
+            headers={t.order.historyColumns}
+            empty={t.order.historyEmpty}
             rows={j.receipts.map((r) => ({
               key: String(r.number),
               cells: [
-                <a key="n" href={receiptLink(r.number)}>{`Receipt #${r.number}`}</a>,
-                <Pill key="s" state={r.state} />,
+                <a key="n" href={receiptLink(r.number)}>
+                  {t.order.receiptLink(r.number)}
+                </a>,
+                <State key="s" state={r.state} />,
                 <Actor key="a" label={r.employee} id={r.employee_id} />,
-                utc(r.accepted_at),
+                <Time key="t" at={r.accepted_at} />,
               ],
             }))}
           />
-          <Actions>
-            {cursor ? (
-              <ActionLink tone="quiet" href={link(`order/${id}`, query, { receipts_before: null })}>
-                First page
-              </ActionLink>
-            ) : null}
-            {j.receipts_next ? (
-              <ActionLink href={link(`order/${id}`, query, { receipts_before: j.receipts_next })}>
-                Next page →
-              </ActionLink>
-            ) : null}
-          </Actions>
-        </Panel>
-      ) : null}
-      {pending_ && !dispatchable ? (
-        <Panel title={j.active ? "Gateway revision changed" : "Gateway retired"}>
-          <p>
-            This order targets revision {j.revision}.{" "}
-            {j.active
-              ? `The active revision is ${j.current_revision}. A dispatcher can review a successor.`
-              : "A new order requires an active commissioned revision."}
-          </p>
-          {j.active && user.writable ? <Renewal id={id} order={j} query={query} /> : null}
+          <Pages
+            first={!!cursor && link(`order/${id}`, query, { receipts_before: null })}
+            next={
+              j.receipts_next && [
+                link(`order/${id}`, query, { receipts_before: j.receipts_next }),
+                t.view.nextPage,
+              ]
+            }
+          />
         </Panel>
       ) : null}
       {j.attempts.length ? (
-        <Panel title="Recent reservations">
-          <p className="mb-3 text-sm text-muted">
-            Each reservation permits one attempt. Delivery can be unknown after an interruption.
-          </p>
+        <Panel title={t.order.reservations}>
+          <p className="mb-2 text-text-2">{t.order.reservationsDetail}</p>
           <Table
-            headers={["Reserved (UTC)", "Employee", "Authorization"]}
-            empty=""
+            headers={t.order.reservationColumns}
+            empty={t.view.none}
             rows={j.attempts.map((a, n) => ({
               key: `${a.utc}:${n}`,
               cells: [
-                utc(a.utc),
+                <Time key="t" at={a.utc} />,
                 <Actor key="e" label={a.employee} id={a.employee_id} />,
                 a.receipt ? (
-                  <a key="r" href={receiptLink(a.receipt)}>{`Receipt #${a.receipt}`}</a>
+                  <a key="r" href={receiptLink(a.receipt)}>
+                    {t.order.receiptLink(a.receipt)}
+                  </a>
                 ) : (
-                  "Local CLI"
+                  t.order.localCli
                 ),
               ],
             }))}
-          />
-        </Panel>
-      ) : null}
-      {j.successor ? (
-        <Panel title="Replacement order">
-          <Facts
-            items={[
-              ["Successor", orderLink(j.successor, query)],
-              ["New SHA-256", <Hex key="p">{j.replacement_pin ?? ""}</Hex>],
-              ["Replaced by", <Actor key="r" label={j.replaced_by ?? ""} id={j.replaced_by_id} />],
-              ["Reason", j.reason ?? ""],
-            ]}
           />
         </Panel>
       ) : null}

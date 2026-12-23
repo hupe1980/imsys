@@ -22,6 +22,7 @@ import {
   type SignIn,
   setCsrf,
 } from "./api/client";
+import { t } from "./words";
 
 export interface Session {
   mode: SignIn;
@@ -52,8 +53,7 @@ export function useUser(): Schemas["Session"] {
 
 async function deskMode(): Promise<SignIn> {
   const response = await fetch("/desk.json", { cache: "no-store" });
-  if (!response.ok)
-    throw new DeskError("The desk is unreachable. Refresh to retry.", response.status);
+  if (!response.ok) throw new DeskError(t.errors.unreachable, response.status);
   const { sign_in } = (await response.json()) as { sign_in: SignIn };
   return sign_in;
 }
@@ -100,11 +100,7 @@ export function SessionProvider({
           mode: found,
           onUnauthorized: () => {
             if (!signedIn.current) return end("");
-            end(
-              found === "organization"
-                ? "Your desk session ended. Sign in to continue."
-                : "Your credential is invalid, expired or revoked.",
-            );
+            end(found === "organization" ? t.errors.sessionEnded : t.errors.credential);
           },
         });
         acceptAccessLink(found);
@@ -166,8 +162,7 @@ export function SessionProvider({
         cache: "no-store",
         headers: { "X-CSRF-Token": token },
       });
-      if (!response.ok && response.status !== 401)
-        throw Error("Sign-out could not be confirmed. Please try again.");
+      if (!response.ok && response.status !== 401) throw Error(t.errors.signOut);
       history.replaceState(null, "", "/");
     }
     end("");

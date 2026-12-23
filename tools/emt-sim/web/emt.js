@@ -2,8 +2,8 @@ import { api, energy, esc, facts, table, title, utc } from "./app.js";
 
 export const workspace = "Metering data system";
 export const nav = [
-  ["deliveries", "⇣", "Deliveries"],
-  ["refused", "⊘", "Refused"],
+  ["deliveries", "tray", "Deliveries"],
+  ["refused", "blocked", "Refused"],
 ];
 
 export async function render(page) {
@@ -13,7 +13,6 @@ export async function render(page) {
     return {
       html:
         title(
-          "EMT / INFO-REPORT",
           "Refused deliveries",
           "A delivery is refused when its peer, signature or encryption does not match commissioning.",
         ) +
@@ -28,7 +27,6 @@ export async function render(page) {
   return {
     html:
       title(
-        "EMT / INFO-REPORT",
         "Deliveries",
         "Signed by gateway " +
           c.gateway +
@@ -58,7 +56,7 @@ export async function render(page) {
           utc(d.window),
           String(d.records.length),
           d.repeats ? `${d.repeats} · last ${utc(d.repeated)}` : "—",
-          `<code>${esc(d.digest.slice(0, 16))}…</code>`,
+          esc(d.digest.slice(0, 16)) + "…",
         ]),
         "Dispatch an order from the GWA desk; the gateway delivers here.",
       )}</section>`,

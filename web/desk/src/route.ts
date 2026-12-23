@@ -1,7 +1,8 @@
 // Views are hash routes in the form the organization sign-in may return to
 // (`#orders?…`, `#order/7`): the desk's server checks that grammar before redirecting.
-// A new filter needs a link in `links.json`, which the server's check is tested against.
+// `links.json` holds what the server restores; sign-in with any other link opens the orders.
 import { useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 
 export interface Route {
   page: string;
@@ -34,9 +35,27 @@ export function go(href: string) {
   window.location.hash = href;
 }
 
-function subscribe(changed: () => void) {
-  window.addEventListener("hashchange", changed);
-  return () => window.removeEventListener("hashchange", changed);
+const watchers = new Set<() => void>();
+
+// One listener for the whole desk: the rail and the view move in the same transition.
+function onHash({ oldURL, newURL }: HashChangeEvent) {
+  const changed = () => {
+    for (const watcher of watchers) watcher();
+  };
+  const moved = parse(new URL(oldURL).hash).page !== parse(new URL(newURL).hash).page;
+  // Only another page moves; a filter changes the list where it stands.
+  if (!moved || !document.startViewTransition) return changed();
+  // The next navigation skips a running one, which is no error.
+  document.startViewTransition(() => flushSync(changed)).ready.catch(() => {});
+}
+
+function subscribe(watcher: () => void) {
+  if (!watchers.size) window.addEventListener("hashchange", onHash);
+  watchers.add(watcher);
+  return () => {
+    watchers.delete(watcher);
+    if (!watchers.size) window.removeEventListener("hashchange", onHash);
+  };
 }
 
 export function useHash(): string {

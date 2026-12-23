@@ -115,6 +115,9 @@ pub struct StateChanged {
     pub active: bool,
     /// The TR-03109-1 edition it is certified for, such as `2.0`. The WAN-API needs 2.0.
     pub tr_edition: String,
+    /// Its TR-03109-1 certificate at the BSI, such as `BSI-K-TR-1234-2026`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tr_certificate: Option<String>,
     /// When its TLS certificate expires, RFC 3339 in UTC. The gateway cannot connect afterwards.
     pub certificate_expires: String,
     /// When it last answered an order, RFC 3339 in UTC.
@@ -209,4 +212,189 @@ pub struct AlarmRaised {
     /// The log entry's number; absent for the clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<i64>,
+}
+
+/// How a site is controlled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlPath {
+    /// Through a control box.
+    Box,
+    /// By the gateway itself.
+    Direct,
+}
+
+/// Which way the limited power flows, seen from the household.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// Drawn from the grid (§ 14a EnWG).
+    Consumption,
+    /// Fed into the grid (§ 9 EEG).
+    Production,
+}
+
+/// What every limit event names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitOrder {
+    /// The desk's order ID.
+    pub order: i64,
+    /// The gateway's wake-up recipient, 18 lowercase hex digits.
+    pub gateway: String,
+    /// How the site is controlled.
+    pub control_path: ControlPath,
+    /// The direction the limit holds for.
+    pub direction: Direction,
+    /// The most power ordered; absent when the order lifts the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_power_watts: Option<u32>,
+    /// How long it was ordered to hold; absent when the order lifts the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<u32>,
+    /// The order is a test of the control path.
+    pub test: bool,
+    /// The submitter's reference, mirrored in `subject`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_reference: Option<String>,
+    /// The metering point bound when the order was placed.
+    pub metering_point: String,
+}
+
+/// The entries of the gateway's system log that prove what happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// `BSI.12020.0`: the gateway sent the limit.
+    pub sent_sequence: i64,
+    /// `BSI.12021.0` or `BSI.12021.1`: the device confirmed or refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_sequence: Option<i64>,
+}
+
+/// `de.imsys.gateway.limit.confirmed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitConfirmed {
+    /// The order.
+    #[serde(flatten)]
+    pub order: LimitOrder,
+    /// When the gateway sent it, RFC 3339 in UTC.
+    pub sent_at: String,
+    /// When the device confirmed it. The limit holds from then on.
+    pub confirmed_at: String,
+    /// When it ends unless another order replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+    /// The log entries.
+    pub evidence: Evidence,
+}
+
+/// Why a limit was not confirmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LimitFailure {
+    /// The gateway took no order.
+    GatewayRefused,
+    /// The device refused.
+    DeviceRefused,
+    /// The device did not answer. It may still apply the limit.
+    Unanswered,
+    /// The dispatch stopped without an answer from the gateway. Whether the
+    /// limit applies is unknown.
+    Undelivered,
+}
+
+/// `de.imsys.gateway.limit.failed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitFailed {
+    /// The order.
+    #[serde(flatten)]
+    pub order: LimitOrder,
+    /// Why.
+    pub reason: LimitFailure,
+    /// The gateway's `cor:error` when it took no order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    /// When the desk learned it.
+    pub failed_at: String,
+    /// When the gateway sent the limit; absent when it did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
+    /// The log entries, when the gateway sent the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
+}
+
+/// Why a limit is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    /// Its duration is over.
+    Expired,
+    /// Another limit in the same direction took its place.
+    Replaced,
+    /// An order without a power lifted it.
+    Lifted,
+}
+
+/// How the desk knows that a limit is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndBasis {
+    /// Computed from confirmation and duration; gateways log no end.
+    Scheduled,
+    /// The device confirmed the later order.
+    Observed,
+}
+
+/// `de.imsys.gateway.limit.ended`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitEnded {
+    /// The order whose limit is over.
+    #[serde(flatten)]
+    pub order: LimitOrder,
+    /// Why.
+    pub reason: EndReason,
+    /// How the desk knows.
+    pub basis: EndBasis,
+    /// When, RFC 3339 in UTC.
+    pub ended_at: String,
+}
+
+/// The result of a control-path test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestResult {
+    /// The device confirmed the test limit.
+    Passed,
+    /// It did not.
+    Failed,
+}
+
+/// `de.imsys.gateway.control-path.tested`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlPathTested {
+    /// The desk's order ID.
+    pub order: i64,
+    /// The gateway's wake-up recipient, 18 lowercase hex digits.
+    pub gateway: String,
+    /// The path tested.
+    pub control_path: ControlPath,
+    /// The direction tested.
+    pub direction: Direction,
+    /// The submitter's reference, mirrored in `subject`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_reference: Option<String>,
+    /// The metering point bound when the order was placed.
+    pub metering_point: String,
+    /// Whether the path works.
+    pub result: TestResult,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<LimitFailure>,
+    /// When the device answered, or when the desk learned that it had not.
+    pub tested_at: String,
+    /// The German calendar day of `tested_at`, `YYYY-MM-DD`.
+    pub tested_on: String,
+    /// The log entries, when the gateway sent the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Evidence>,
 }

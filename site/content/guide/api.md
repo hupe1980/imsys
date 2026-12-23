@@ -15,6 +15,7 @@ The browser desk is generated against the same document, so it cannot drift from
 | Operation | Method and path | Agent tool |
 | --- | --- | --- |
 | List orders | `GET /api/v1/orders` | `list_orders` (read) |
+| Count what waits for a person | `GET /api/v1/queues` | `get_queues` (read) |
 | Place an order | `POST /api/v1/orders` | none |
 | Show an order | `GET /api/v1/orders/{id}` | `get_order` (read) |
 | Dispatch an order | `POST /api/v1/orders/{id}/dispatches` | none |
@@ -28,11 +29,11 @@ The browser desk is generated against the same document, so it cannot drift from
 | [Follow events](../events/#pull-events) | `GET /api/v1/events` | none |
 | Show the signed-in employee | `GET /api/v1/session` | none |
 
-Each read operation declares its tool name and the level `read` in `x-mcp`. An agent platform that derives tools from the document exposes those seven operations and nothing else. Placing, dispatching, superseding and acknowledging stay with people.
+Each read operation declares its tool name and the level `read` in `x-mcp`. An agent platform that derives tools from the document exposes those eight operations and nothing else.
 
 ## Agents over MCP
 
-`gwad ui ADDR --mcp` serves those seven tools at `/mcp` over the [Model Context Protocol](https://modelcontextprotocol.io/) Streamable HTTP transport. It answers JSON, keeps no session, and lists no other tool. Each tool takes the operation's parameters and returns its JSON response, typed by the same schema. A call runs through the REST API with the caller's credential, so an agent sees exactly the gateways its grant names.
+`gwad ui ADDR --mcp` serves those eight tools at `/mcp` over the [Model Context Protocol](https://modelcontextprotocol.io/) Streamable HTTP transport. It answers JSON, keeps no session, and lists no other tool. Each tool takes the operation's parameters and returns its JSON response, typed by the same schema. A call runs through the REST API with the caller's credential, so an agent sees exactly the gateways its grant names.
 
 Give an agent an identity of its own with the viewer role: a [platform account](#platform-accounts) with role `viewer`, or on a local desk a viewer credential. A dispatcher's credential, a submitter account, or a workforce session that can dispatch gets `403`, because an agent that holds one could act on it outside MCP. Each call counts in the request metrics as the REST request it makes.
 
@@ -56,7 +57,7 @@ The desk runs no model, and nothing on a metering or control path reaches MCP.
 
 ## Place an order
 
-An order asks the gateway to deliver to its EMT, or to report on itself:
+An order asks the gateway to deliver to its EMT, to report on itself or to limit a device:
 
 | `kind` | The gateway | `window_start` |
 | --- | --- | --- |
@@ -64,6 +65,7 @@ An order asks the gateway to deliver to its EMT, or to report on itself:
 | `on_demand` | reads its meter now and delivers the current reading | the current quarter-hour; it names the UTC day |
 | `state` | reports firmware, clock, security module, firmware update and visible meters | omit it |
 | `system_log`, `calibration_log` | reports the log entries the desk does not hold yet | omit it |
+| `limit` | caps the power of the site's devices, or lifts the cap; needs [`limit`](../limits/#order-a-limit) | omit it |
 
 Send your reference as `client_reference` in the body and again in `Idempotency-Key`. The header is a quoted string, as in the IETF draft; the bare value works too.
 
@@ -80,11 +82,12 @@ The answer is `201 Created` with the order and its `Location`. A reference is 1 
 | You send | The desk answers |
 | --- | --- |
 | The same request again | `201` with the same order: a lost response is safe to repeat |
-| The same reference for another gateway, revision, kind or window | `422`: choose a new reference |
+| The same reference for another gateway, revision, kind, window or limit | `422`: choose a new reference |
 | No reference, or no `Idempotency-Key` | `400` |
 | An `Idempotency-Key` that differs from `client_reference` | `400` |
 | A repeat while the first request still holds the reference | `409` with `Retry-After`: repeat it unchanged |
 | An order for a gateway on TR-03109-1 v1.1 | `409`: it has no WAN-API and takes no order |
+| A limit for a site without a control path | `409` |
 
 The desk remembers a reference for as long as the order exists, and it never deletes orders. A reference is therefore never executed twice, however late it comes back.
 
@@ -96,11 +99,25 @@ The response is only an acknowledgement. Dispatch the order with `POST /api/v1/o
 | --- | --- |
 | `pending` | Not yet answered: dispatch it, or it waits for its gateway |
 | `accepted` | The gateway took the order and delivers the signed, encrypted values to its EMT |
-| `completed` | The gateway answered a state or log order, and the desk stored all of it |
-| `failed` | The gateway refused. `failure` is `meter_unavailable` or `refused`; `refusal` is its WAN-API code, such as `TST.1.0` |
+| `completed` | The gateway answered a state or log order, and the desk stored all of it; or the device confirmed the limit |
+| `failed` | The gateway refused. `failure` is `meter_unavailable` or `refused`; `refusal` is its WAN-API code, such as `TST.1.0`. A limit has [failures of its own](../limits/#read-the-outcome) |
 | `superseded` | A reviewed successor on a newer gateway revision replaced it |
 
 Only the gateway's framed answer counts. A connection that ends before it leaves the order `pending`, so a dispatcher can try again without sending it twice. Whether the values reached the EMT is the EMT's to confirm; it keeps a repeated delivery of the same values once.
+
+## Find orders
+
+`GET /api/v1/orders` lists 50 orders a page, newest first. Its filters combine:
+
+| Parameter | Lists the orders |
+| --- | --- |
+| `search=<text>` | with exactly this metering point or `client_reference` |
+| `recipient`, `kind`, `state` | of one gateway, kind or [state](#the-gateway-s-answer) |
+| `dispatch_state=none` | nobody has dispatched; any other value names the latest receipt's state |
+| `settled_after=2026-12-10T08:00:00Z` | that got their outcome at or after then |
+| `in_force=true` | whose confirmed limit still holds |
+
+`GET /api/v1/queues` counts what waits for a person in the caller's gateways: orders to dispatch, stopped and failed, limits in force, and gateways with an alarm, a wrong clock, no contact or an expiring certificate. Each count is the length of the list its filters give, up to 1,000.
 
 ## Find gateways that need attention
 
@@ -108,6 +125,7 @@ Only the gateway's framed answer counts. A connection that ends before it leaves
 
 | Parameter | Lists the gateways |
 | --- | --- |
+| `search=<text>` | whose name starts with it, or with exactly this recipient, metering point or unit |
 | `alarm=open` | with an alarm nobody has acknowledged |
 | `clock=unsynchronized` | whose last state read reported an invalid clock |
 | `contact_before=2026-12-10T08:00:00Z` | that last answered an order before then, or never |
@@ -122,7 +140,7 @@ Every error is `application/problem+json`: the desk's own refusals, the desk she
 
 ```json
 {"type": "about:blank", "title": "Unprocessable Entity", "status": 422,
- "detail": "this client reference already names an order of another gateway, revision, kind or window"}
+ "detail": "this client reference already names an order of another gateway, revision, kind, window or limit"}
 ```
 
 `detail` is written for the person at the desk. Decide by `status`, and honour `Retry-After` on `409`, `429` and `503`.
@@ -140,9 +158,9 @@ Another platform, such as an MSB's market platform placing orders or an agent pl
 | Role | May |
 | --- | --- |
 | `viewer` | Call the read operations and the MCP tools, and follow events |
-| `submitter` | Also place orders (`POST /api/v1/orders`) |
+| `submitter` | Also place orders (`POST /api/v1/orders`); a `limit` order is dispatched at once |
 
-No account dispatches, supersedes or acknowledges: dispatch wakes a gateway in someone's home, so a person decides. An account's orders name it as `created_by_id`, and the dispatcher who decides appears on the receipt and as the actor of the delivery event.
+A person decides every other dispatch, because it wakes a gateway in someone's home. A power limit cannot wait for one, so the desk sends an account's own limit and names the account on the receipt. After `429` or `503`, repeat the limit with the same reference: the desk then sends the stored order. No account supersedes or acknowledges.
 
 1. Name the issuers in a file and point `GWAD_ACCOUNTS_CONFIG` at it. The desk reads each issuer's RFC 8414 or OpenID Connect metadata and its keys at start. `ca_file` is optional, and is the only trust anchor for that issuer when set.
 

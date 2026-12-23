@@ -72,8 +72,13 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Refuse a high or critical advisory in what reaches the browser
         run: npm audit --omit=dev --audit-level=high
-      - name: Generated API types, type check, lint, unit tests and build
+      - name: Generated API types, type check, lint, design lint, unit tests and build
         run: npm run check
+      - name: Refuse an axe violation in any component, scheme or language
+        run: |
+          npm install --prefix "$RUNNER_TEMP/imsys-browser" --no-audit --no-fund --ignore-scripts playwright@1.62.1 @axe-core/playwright@4.14.1
+          "$RUNNER_TEMP/imsys-browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/imsys-browser/node_modules" node ../../xtask/check-gallery.cjs
 
   verify:
     runs-on: ubuntu-latest

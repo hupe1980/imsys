@@ -166,6 +166,25 @@ pub(crate) fn order_fact(identity: OrderIdentity, outcome: Outcome<'_>) -> Resul
     Ok(fact)
 }
 
+/// Who caused an order's outcome: the principal whose dispatch made the last
+/// wake-up attempt, or else asked for one (CE-10).
+pub(crate) async fn dispatcher(db: &mut PgConnection, order: i64) -> Result<Actor> {
+    let (name, account): (String, bool) = sqlx::query_as(
+        "SELECT p.employee,p.kind='service_account' FROM gwad.principals p WHERE p.employee=COALESCE(
+             (SELECT employee FROM gwad.dispatch_attempts WHERE job_id=$1 ORDER BY reserved_at DESC LIMIT 1),
+             (SELECT employee FROM gwad.dispatch_receipts WHERE job_id=$1 ORDER BY number DESC LIMIT 1),
+             'local-cli')",
+    )
+    .bind(order)
+    .fetch_one(db)
+    .await?;
+    Ok(if account {
+        Actor::service(name)
+    } else {
+        Actor::user(name)
+    })
+}
+
 /// Record an order's outcome in the transaction that commits it (SR-007).
 ///
 /// `employee` is who caused it; without one, the employee whose dispatch made
@@ -211,6 +230,7 @@ pub(crate) struct GatewayFacts {
     pub revision: i64,
     pub active: bool,
     pub tr_edition: String,
+    pub tr_certificate: Option<String>,
     pub certificate_expires: String,
     pub last_contact: Option<String>,
     /// The last state read and when.
@@ -229,6 +249,9 @@ pub(crate) fn state_fact(facts: &GatewayFacts, actor: Actor) -> Fact {
         "tr_edition": facts.tr_edition,
         "certificate_expires": facts.certificate_expires,
     });
+    if let Some(certificate) = &facts.tr_certificate {
+        data["tr_certificate"] = json!(certificate);
+    }
     if let Some(at) = &facts.last_contact {
         data["last_contact"] = json!(at);
     }
@@ -246,7 +269,7 @@ pub(crate) async fn state_changed(
     actor: &Actor,
 ) -> Result<()> {
     let row = sqlx::query(
-        "SELECT g.recipient,r.revision,r.active,r.tr_edition,s.state::text AS state,
+        "SELECT g.recipient,r.revision,r.active,r.tr_edition,r.tr_certificate,s.state::text AS state,
            to_char(r.certificate_expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS certificate_expires,
            to_char(g.last_contact AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_contact,
            to_char(s.read_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS read_at
@@ -265,6 +288,7 @@ pub(crate) async fn state_changed(
         revision: row.try_get("revision")?,
         active: row.try_get("active")?,
         tr_edition: row.try_get("tr_edition")?,
+        tr_certificate: row.try_get("tr_certificate")?,
         certificate_expires: row.try_get("certificate_expires")?,
         last_contact: row.try_get("last_contact")?,
         state,
@@ -551,7 +575,7 @@ pub(crate) fn confirmation_fact(
 }
 
 /// Erase every installation a reference names, with its order snapshots, its
-/// delivery, state and alarm events, and what its gateway reported about the
+/// limits, its delivery, limit, state and alarm events, and what its gateway reported about the
 /// household, and emit `erasure@1` for each, in the caller's transaction (SR-006).
 pub(crate) async fn erase(
     db: &mut PgConnection,
@@ -595,20 +619,11 @@ pub(crate) async fn erase(
         let point: String = installation.try_get("metering_point")?;
         let units: Vec<String> = installation.try_get("units")?;
         let recipient: String = installation.try_get("recipient")?;
-        sqlx::query(
-            "DELETE FROM gwad.outbox WHERE (type LIKE 'de.imsys.gateway.delivery.%' AND data->>'metering_point'=$1)
-             OR (gateway_id=$2 AND type IN ('de.imsys.gateway.state.changed','de.imsys.gateway.alarm.raised'))",
-        )
-        .bind(&point)
-        .bind(gateway)
-        .execute(&mut *db)
-        .await?;
         // The identified meters, log arguments and alarm notes can name the
         // household. Codes and numbers stay, so a later fetch cannot bring the
         // arguments back.
         for clear in [
             "UPDATE gwad.gateway_state SET state=state-'meters' WHERE gateway_id=$1",
-            "UPDATE gwad.gateway_log SET arguments='[]' WHERE gateway_id=$1",
             "UPDATE gwad.alarms SET note=NULL WHERE gateway_id=$1",
             // A read in flight must not store them again after this commits.
             "UPDATE gwad.jobs SET erased_at=clock_timestamp() WHERE gateway_id=$1 AND state='pending'
@@ -616,13 +631,32 @@ pub(crate) async fn erase(
         ] {
             sqlx::query(clear).bind(gateway).execute(&mut *db).await?;
         }
-        let orders = sqlx::query(
-            "UPDATE gwad.jobs SET metering_point=NULL,erased_at=clock_timestamp() WHERE metering_point=$1",
+        let orders: Vec<i64> = sqlx::query_scalar(
+            "UPDATE gwad.jobs SET metering_point=NULL,erased_at=clock_timestamp()
+             WHERE metering_point=$1 RETURNING id",
         )
         .bind(&point)
+        .fetch_all(&mut *db)
+        .await?;
+        sqlx::query("DELETE FROM gwad.limits WHERE job_id=ANY($1)")
+            .bind(&orders)
+            .execute(&mut *db)
+            .await?;
+        // After the orders, so that the entries of one that was just ending are in it.
+        sqlx::query("UPDATE gwad.gateway_log SET arguments='[]' WHERE gateway_id=$1")
+            .bind(gateway)
+            .execute(&mut *db)
+            .await?;
+        // The events go last: the updates above waited for every transaction that
+        // was reporting on this household, and nothing reports on it afterwards.
+        sqlx::query(
+            "DELETE FROM gwad.outbox WHERE data->>'metering_point'=$1
+             OR (gateway_id=$2 AND type IN ('de.imsys.gateway.state.changed','de.imsys.gateway.alarm.raised'))",
+        )
+        .bind(&point)
+        .bind(gateway)
         .execute(&mut *db)
-        .await?
-        .rows_affected();
+        .await?;
         sqlx::query("DELETE FROM gwad.installations WHERE gateway_id=$1")
             .bind(gateway)
             .execute(&mut *db)
@@ -636,7 +670,7 @@ pub(crate) async fn erase(
         erased.push(Erased {
             metering_point: point,
             units,
-            orders,
+            orders: orders.len() as u64,
         });
     }
     for notice in &notices {

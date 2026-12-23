@@ -18,7 +18,7 @@ async function verify(browser) {
   }
   async function enterByKeyboard(page, target) {
     await target.waitFor();
-    for (let n = 0; n < 64; n++) {
+    for (let n = 0; n < 96; n++) {
       if (await target.evaluate((el) => document.activeElement === el)) {
         await page.keyboard.press("Enter");
         return;
@@ -36,6 +36,22 @@ async function verify(browser) {
       headers,
       data: body,
     });
+  }
+  // The desk's own links, not the rail's of the same name.
+  const back = (page, name) => page.locator("a[data-back]").filter({ hasText: name });
+  // A dispatch leaves the house, so the desk asks first and shows what goes out.
+  async function dispatch(page, name = "Dispatch order") {
+    await enterByKeyboard(page, page.getByRole("button", { name }));
+    await page.getByRole("alertdialog").getByText("0e5453540000000001").waitFor();
+    await enterByKeyboard(page, page.getByRole("button", { name: "Dispatch now" }));
+    await page.getByRole("alertdialog").waitFor({ state: "detached" });
+  }
+  async function noViolations(page, what) {
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    assert.deepEqual(
+      violations.map((v) => `${what}: ${v.id} ${v.nodes.map((n) => n.target).join(" ")}`),
+      [],
+    );
   }
   // REF-3: the client reference travels in the body and in Idempotency-Key.
   const submitOrder = (reference, window_start = 0) =>
@@ -135,7 +151,7 @@ async function verify(browser) {
       }),
     { times: 1 },
   );
-  await shift.getByRole("button", { name: "Dispatch order" }).click();
+  await dispatch(shift);
   await shift.getByText(busy, { exact: true }).waitFor();
   // Simulate a lost response after the server durably accepted the decision.
   await shift.route(
@@ -151,18 +167,12 @@ async function verify(browser) {
     },
     { times: 1 },
   );
-  await enterByKeyboard(
-    shift,
-    shift.getByRole("button", { name: "Dispatch order" }),
-  );
+  await dispatch(shift);
   await shift
     .getByRole("alert")
     .filter({ hasText: "Dispatch acknowledgment unavailable" })
     .waitFor();
-  await enterByKeyboard(
-    shift,
-    shift.getByRole("button", { name: "Dispatch order" }),
-  );
+  await dispatch(shift);
   await shift.getByRole("heading", { name: "Dispatch receipt #1" }).waitFor();
   await shift.waitForFunction(
     () => document.activeElement.id === "receipt-heading",
@@ -189,10 +199,7 @@ async function verify(browser) {
   assert.equal(stopped.reason, "authority_changed");
   assert.equal(stopped.attempts, 1);
   // The other dispatcher still has generation zero on screen.
-  await enterByKeyboard(
-    gwa,
-    gwa.getByRole("button", { name: "Dispatch order" }),
-  );
+  await dispatch(gwa);
   await gwa.getByRole("heading", { name: "Dispatch receipt #1" }).waitFor();
   await gwa
     .getByText("The authorizing employee’s grant or assignment changed.")
@@ -215,7 +222,7 @@ async function verify(browser) {
   );
   await observer.close();
   admin(process.env.IMSYS_GWAD, ["revoke", "shift-viewer"]);
-  await enterByKeyboard(gwa, gwa.getByRole("link", { name: "← Orders" }));
+  await enterByKeyboard(gwa, back(gwa, "Orders"));
   await gwa.reload();
   const filter = gwa.getByLabel("Dispatch status");
   await filter.focus();
@@ -230,10 +237,7 @@ async function verify(browser) {
   );
   await gateway.getByRole("button", { name: "Resume reception" }).click();
   await gateway.getByRole("button", { name: "Pause reception" }).waitFor();
-  await enterByKeyboard(
-    gwa,
-    gwa.getByRole("button", { name: "Authorize another dispatch" }),
-  );
+  await dispatch(gwa, "Authorize another dispatch");
   await gwa.getByRole("heading", { name: "Dispatch receipt #2" }).waitFor();
   await gwa.getByRole("heading", { name: "Delivery" }).waitFor();
   await enterByKeyboard(
@@ -246,16 +250,16 @@ async function verify(browser) {
     .waitFor();
   await enterByKeyboard(
     gwa,
-    gwa.getByRole("link", { name: "← Order #" + retryId, exact: true }),
+    back(gwa, "Order #" + retryId),
   );
-  await enterByKeyboard(gwa, gwa.getByRole("link", { name: "← Orders" }));
+  await enterByKeyboard(gwa, back(gwa, "Orders"));
   assert.match(gwa.url(), /dispatch_state=stopped/);
   await gwa.getByText("No orders match this view.").waitFor();
 
   await gwa
     .getByRole("link", { name: "Gateway directory", exact: true })
     .click();
-  const search = gwa.getByLabel("Gateway name or recipient");
+  const search = gwa.getByLabel("Name, recipient, metering point or unit");
   await search.fill("not commissioned");
   await search.press("Enter");
   await gwa
@@ -279,16 +283,16 @@ async function verify(browser) {
   const gatewayOrder = gwa.locator("tbody tr").first().getByRole("link");
   await enterByKeyboard(gwa, gatewayOrder);
   await gwa.getByText("Submitted revision", { exact: true }).waitFor();
-  await enterByKeyboard(gwa, gwa.getByRole("link", { name: "← Orders" }));
+  await enterByKeyboard(gwa, back(gwa, "Orders"));
   await enterByKeyboard(
     gwa,
-    gwa.getByRole("link", { name: "← Gateway details" }),
+    back(gwa, "Gateway details"),
   );
   await gwa.getByRole("heading", { name: "Revision history" }).waitFor();
   assert.equal(gwa.url(), fromDetails);
   await enterByKeyboard(
     gwa,
-    gwa.getByRole("link", { name: "← Gateway directory" }),
+    back(gwa, "Gateway directory"),
   );
   await result.waitFor();
   assert.equal(await search.inputValue(), "dem");
@@ -298,7 +302,7 @@ async function verify(browser) {
   const first = new Date(start.utc * 1000).toISOString().slice(0, 16);
   await gwa.getByLabel("First quarter-hour").fill(first);
   await gwa.getByRole("button", { name: "Place order" }).click();
-  await gwa.getByRole("button", { name: "Dispatch order" }).click();
+  await dispatch(gwa);
   await gwa.getByRole("heading", { name: "Delivery" }).waitFor();
   // The values reach the EMT, signed by the gateway; the desk shows none.
   assert.doesNotMatch(await gwa.locator("main").textContent(), /Wh|Import/);
@@ -320,33 +324,11 @@ async function verify(browser) {
     .getByRole("cell", { name: "Reading meter", exact: true })
     .first()
     .waitFor();
-  if (process.env.SCREENSHOT_DIR) {
-    for (const [page, name, hash] of [
-      [meter, "meter", "register"],
-      [gateway, "gateway", "overview"],
-      [gwa, "operator", "orders"],
-    ]) {
-      await page.evaluate((h) => {
-        location.hash = h;
-      }, hash);
-      await page.locator("nav [aria-current=page]").waitFor();
-      await page.waitForFunction(
-        () =>
-          document.querySelector("#view").getAttribute("aria-busy") === "false",
-      );
-      await page.screenshot({
-        path: require("node:path").join(
-          process.env.SCREENSHOT_DIR,
-          name + ".png",
-        ),
-      });
-    }
-  }
   for (const p of [meter, gateway, gwa]) {
     await p.setViewportSize({ width: 375, height: 780 });
     assert(
       await p.evaluate(() => document.body.scrollWidth <= innerWidth),
-      "Page overflows at 375px",
+      "Page overflows at 375px: " + p.url(),
     );
     await p.keyboard.press("Control+Home");
     await p.locator(".skip").focus();
@@ -355,6 +337,11 @@ async function verify(browser) {
       await p.locator("#main").evaluate((el) => document.activeElement === el),
     );
   }
+  // On a phone the rail is a sheet.
+  await gwa.getByRole("button", { name: "Open areas" }).click();
+  await gwa.getByRole("dialog", { name: "Areas" }).getByRole("link", { name: "Orders" }).click();
+  await gwa.getByRole("heading", { name: "Orders", exact: true }).waitFor();
+  await gwa.setViewportSize({ width: 1440, height: 900 });
   // Withdrawal of a provisioned identity while an authorized attempt is in flight.
   await gateway.locator("nav").getByText("Gateway status").click();
   await gateway.getByRole("button", { name: "Pause reception" }).click();
@@ -405,9 +392,31 @@ async function verify(browser) {
     setPolicy(originalPolicy);
   }
   await gateway.getByRole("button", { name: "Resume reception" }).click();
-  await gwa.getByRole("button", { name: /Refresh/ }).click();
-  await gwa.getByRole("button", { name: "Authorize another dispatch" }).click();
+  await gwa.getByRole("button", { name: "Refresh", exact: true }).click();
+  await dispatch(gwa, "Authorize another dispatch");
   await gwa.getByRole("heading", { name: "Delivery" }).waitFor();
+
+  // A limit is proven by the gateway's log, and refused by the device when the console says so.
+  for (const [answer, outcome] of [
+    ["Refuse limits", "Device refused"],
+    ["Confirm limits", "Limit in force"],
+  ]) {
+    await gateway.getByRole("button", { name: answer }).click();
+    await gateway.getByRole("button", { name: answer, pressed: true }).waitFor();
+    await gwa.evaluate((id) => {
+      location.hash = `#new?kind=limit&recipient=${id}`;
+    }, recipient);
+    await gwa.getByLabel("At most (watts)").fill(answer === "Refuse limits" ? "3000" : "3500");
+    await gwa.getByRole("button", { name: "Place order" }).click();
+    await dispatch(gwa);
+    await gwa.getByRole("heading", { name: outcome }).waitFor();
+    await gwa.getByText("Sent to the device").waitFor();
+    await noViolations(gwa, outcome);
+  }
+  await gateway.locator("nav").getByText("Event journal").click();
+  await gateway.getByRole("cell", { name: "Limit passed to the device" }).first().waitFor();
+  await gateway.locator("nav").getByText("Gateway status").click();
+  await gateway.getByText("At most 3500 W").waitFor();
 
   // Exercise keyset navigation where fresh writes and older orders coexist.
   let last;
@@ -432,15 +441,15 @@ async function verify(browser) {
     ).orders.length,
     0,
   );
-  await gwa.locator("nav").getByText("Orders").click();
-  await gwa.getByRole("link", { name: "Older orders →" }).click();
-  await gwa.getByRole("link", { name: "← Newer orders" }).waitFor();
+  await gwa.getByRole("navigation", { name: "Areas" }).getByText("Orders").click();
+  await gwa.getByRole("link", { name: "Older orders" }).click();
+  await gwa.getByRole("link", { name: "Newer orders" }).waitFor();
   const older = await gwa.locator("tbody tr").first().innerText();
   await gwa.locator("tbody tr").first().getByRole("link").click();
-  await gwa.getByRole("link", { name: "← Orders" }).click();
-  await gwa.getByRole("link", { name: "← Newer orders" }).waitFor();
+  await back(gwa, "Orders").click();
+  await gwa.getByRole("link", { name: "Newer orders" }).waitFor();
   assert.equal(await gwa.locator("tbody tr").first().innerText(), older);
-  await gwa.getByRole("link", { name: "← Newer orders" }).click();
+  await gwa.getByRole("link", { name: "Newer orders" }).click();
   await gwa.getByRole("link", { name: "#" + last.id, exact: true }).click();
   const dir = process.env.IMSYS_LAB_DIR;
   const initial = path.join(dir, "initial.manifest.json");
@@ -471,7 +480,7 @@ async function verify(browser) {
     "desk-rename",
     "Move dispatcher handoff to east workshop",
   );
-  await gwa.getByRole("button", { name: /Refresh/ }).click();
+  await gwa.getByRole("button", { name: "Refresh", exact: true }).click();
   await gwa
     .getByRole("heading", { name: "Gateway revision changed" })
     .waitFor();
@@ -523,30 +532,78 @@ async function verify(browser) {
   );
   assert(other.ok());
   assert.deepEqual((await other.json()).orders, []);
-  // Every desk view, in both colour schemes: no serious or critical axe finding.
+  // A work queue in the rail opens its list, and one decision dispatches the selection.
+  for (const reference of ["bulk-1", "bulk-2"]) {
+    const placed = await api(
+      process.env.GWA_UI,
+      "v1/orders",
+      { client_reference: reference, recipient, revision: 2, kind: "state" },
+      true,
+      { "Idempotency-Key": JSON.stringify(reference) },
+    );
+    assert.equal(placed.status(), 201);
+  }
+  await gwa.getByRole("navigation", { name: "Areas" }).getByRole("link", { name: /^To dispatch/ }).click();
+  const boxes = gwa.getByRole("checkbox", { name: /^Select order/ });
+  await boxes.nth(1).waitFor();
+  await boxes.nth(0).check();
+  await boxes.nth(1).check();
+  await gwa.getByRole("button", { name: "Dispatch 2 orders" }).click();
+  await gwa.getByRole("button", { name: "Dispatch now" }).click();
+  await gwa.getByText("2 orders dispatched.").waitFor();
+  // The palette finds an order by its reference.
+  await gwa.keyboard.press("Control+k");
+  await gwa.keyboard.type("bulk-1");
+  await gwa.getByRole("menuitem", { name: "Search orders for “bulk-1”" }).click();
+  await gwa.locator('#main[aria-busy="false"] tbody tr').first().waitFor();
+  assert.equal(await gwa.locator("tbody tr").count(), 1);
+  // Every view, in every scheme and both languages: no axe violation of any impact.
   const views = [
     "#orders",
     "#orders?state=pending",
+    "#orders?in_force=true",
     "#order/" + last.id,
     "#order/" + superseded.successor,
-    "#order/" + last.id + "/dispatches/1",
+    "#order/" + retryId,
+    "#order/" + retryId + "/dispatches/1",
     "#new",
     "#routes",
     "#gateway/" + recipient,
+    "#no-such-view",
   ];
-  for (const scheme of ["light", "dark"]) {
-    await gwa.emulateMedia({ colorScheme: scheme });
-    for (const view of views) {
-      await gwa.evaluate((h) => {
+  const consoles = [
+    [meter, "register"],
+    [meter, "display"],
+    [gateway, "overview"],
+    [gateway, "events"],
+    [emt, "deliveries"],
+    [emt, "refused"],
+  ];
+  for (const media of [
+    { colorScheme: "light", contrast: "no-preference" },
+    { colorScheme: "dark", contrast: "no-preference" },
+    { colorScheme: "light", contrast: "more" },
+    { colorScheme: "dark", contrast: "more" },
+  ]) {
+    const scheme = `${media.colorScheme}, contrast ${media.contrast}`;
+    await gwa.emulateMedia({ ...media, reducedMotion: "reduce" });
+    for (const language of ["Deutsch", "English"]) {
+      await gwa.getByRole("button", { name: language, exact: true }).click();
+      for (const view of views) {
+        await gwa.evaluate((h) => {
+          location.hash = h;
+        }, view);
+        await gwa.locator('#main[aria-busy="false"] h1').waitFor();
+        await noViolations(gwa, `${scheme} ${language} ${view}`);
+      }
+    }
+    for (const [page, view] of consoles) {
+      await page.emulateMedia({ ...media, reducedMotion: "reduce" });
+      await page.evaluate((h) => {
         location.hash = h;
       }, view);
-      await gwa.locator('#main[aria-busy="false"] h1').waitFor();
-      const { violations } = await new AxeBuilder({ page: gwa }).analyze();
-      const serious = violations.filter((v) => ["serious", "critical"].includes(v.impact));
-      assert.deepEqual(
-        serious.map((v) => `${scheme} ${view}: ${v.id} ${v.nodes.map((n) => n.target).join(" ")}`),
-        [],
-      );
+      await page.locator('#view[aria-busy="false"] h1').waitFor();
+      await noViolations(page, `${scheme} #${view}`);
     }
   }
   await gwa.emulateMedia({ colorScheme: "light" });
@@ -556,6 +613,7 @@ async function verify(browser) {
   await gwa.locator('#main[aria-busy="false"] tbody tr').first().waitFor();
   await gwa.getByRole("button", { name: "Sign out" }).click();
   await gwa.getByRole("heading", { name: "Employee sign-in" }).waitFor();
+  await noViolations(gwa, "sign-in");
   const viewer = admin(
     process.env.IMSYS_GWAD,
     ["grant", "test-viewer", "viewer", recipient],
@@ -573,7 +631,7 @@ async function verify(browser) {
     0,
   );
   apply([{ op: "retire", recipient }], "desk-retire", "Returned from workshop");
-  await gwa.locator("nav").getByText("Gateway directory").click();
+  await gwa.getByRole("navigation", { name: "Areas" }).getByText("Gateway directory").click();
   await gwa.getByLabel("Inventory status").selectOption("retired");
   await gwa.getByRole("button", { name: "Search", exact: true }).click();
   await gwa.getByRole("link", { name: "East workshop" }).click();
@@ -593,7 +651,7 @@ async function verify(browser) {
   await gwa.getByRole("link", { name: "Restart gateway search" }).click();
   await gwa.getByRole("heading", { name: "Gateway directory" }).waitFor();
   admin(process.env.IMSYS_GWAD, ["revoke", "test-viewer"]);
-  await gwa.getByRole("button", { name: /Refresh/ }).click();
+  await gwa.getByRole("button", { name: "Refresh", exact: true }).click();
   await gwa.getByRole("heading", { name: "Employee sign-in" }).waitFor();
   assert.equal(await gwa.getByText("Requested by").count(), 0);
   const beforeAdvance = await latest();
@@ -607,7 +665,7 @@ async function verify(browser) {
   await meter.evaluate(() => {
     location.hash = "display?period=day&age=1";
   });
-  await meter.locator(".instrument .metric").waitFor();
+  await meter.locator(".metric").waitFor();
   await meter.getByText("Review display reset").click();
   await meter.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(
@@ -636,7 +694,7 @@ async function verify(browser) {
   assert.deepEqual(await latest(), beforeClear);
   assert.deepEqual(errors, []);
   console.log(
-    "Three browser roles passed: register advance, stale edit, history, lost dispatch acknowledgment, grant revocation, receipt replay, keyboard retry, filtered return, directory, submitted window, exact readings, mobile width, keyboard navigation and an axe scan of every desk view in both colour schemes.",
+    "Three browser roles passed: register advance, stale edit, history, lost dispatch acknowledgment, grant revocation, receipt replay, keyboard retry, filtered return, directory, submitted window, exact readings, mobile width, keyboard navigation and an axe scan of every view in light, dark and more contrast without a violation.",
   );
   await ctx.close();
 }

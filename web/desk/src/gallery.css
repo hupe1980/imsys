@@ -1,0 +1,3 @@
+/* The desk's own styles, with the classes only the gallery uses. */
+@import "./styles.css";
+@source "./Gallery.tsx";

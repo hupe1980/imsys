@@ -29,8 +29,15 @@ export function energy(coefficient, scale) {
     (raw < 0n ? "−" : "") + digits.slice(0, scale) + "." + digits.slice(scale)
   );
 }
-export const title = (section, name, detail = "", action = "") =>
-  `<div class="title"><div><span class="kicker">${esc(section)}</span><h1>${esc(name)}</h1>${detail ? `<p class="sub">${esc(detail)}</p>` : ""}</div>${action}</div>`;
+/** An icon of the sprite in index.html; decorative, so it always stands beside its word. */
+export const icon = (name) =>
+  `<svg class="icon" aria-hidden="true"><use href="#${name}"/></svg>`;
+const statusIcon = { critical: "warn", done: "check", info: "info" };
+/** A state as its word, its icon and its tint. */
+export const status = (tone, word) =>
+  `<span class="status ${tone}">${icon(statusIcon[tone])}${esc(word)}</span>`;
+export const title = (name, detail = "") =>
+  `<div class="title"><h1>${esc(name)}</h1>${detail ? `<p class="sub">${esc(detail)}</p>` : ""}</div>`;
 export function table(headers, rows, empty) {
   return rows.length
     ? `<div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((c) => `<tr>${c.map((v) => `<td>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
@@ -48,7 +55,8 @@ export function notice(text) {
 }
 export function warn(error) {
   $("#alert").hidden = false;
-  $("#alert").textContent = error.message || String(error);
+  $("#alert").innerHTML =
+    icon("warn") + `<span>${esc(error.message || String(error))}</span>`;
 }
 export function clearError() {
   $("#alert").hidden = true;
@@ -83,7 +91,7 @@ export async function api(path, body) {
 }
 export async function perform(button, action) {
   if (button.disabled) return;
-  const text = button.textContent;
+  const label = button.innerHTML;
   const hash = location.hash;
   button.disabled = true;
   button.textContent = "Working…";
@@ -99,7 +107,7 @@ export async function perform(button, action) {
       $("#view").setAttribute("aria-busy", "true");
     }
     button.disabled = false;
-    button.textContent = text;
+    button.innerHTML = label;
   }
 }
 export function onForm(selector, fn) {
@@ -168,11 +176,11 @@ async function boot() {
   shell = { workspace: module.workspace, nav: module.nav };
   const [name, links] = [shell.workspace, shell.nav];
   $("#workspace").textContent = name;
-  $("#crumb").textContent = "imsys  /  " + name;
+  $("#crumb").textContent = name;
   $("#nav").innerHTML = links
     .map(
-      ([path, icon, text]) =>
-        `<a href="#${path}"><span class="nav-icon" aria-hidden="true">${icon}</span>${text}</a>`,
+      ([path, sign, text]) =>
+        `<a href="#${path}">${icon(sign)}${text}</a>`,
     )
     .join("");
   acceptAccessLink();

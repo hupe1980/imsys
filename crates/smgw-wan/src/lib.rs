@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+pub mod control;
 pub mod device_info;
 #[cfg(feature = "cms")]
 pub mod emt;

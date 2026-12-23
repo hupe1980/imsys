@@ -8,6 +8,7 @@ use crate::{
     store::{
         access::Operator,
         dispatch::Candidate,
+        installation::Installation,
         inventory::HealthFilter,
         management::{
             Outcome,
@@ -28,7 +29,9 @@ struct Home {
 
 async fn home(admin: &mut Store, recipient: [u8; 9], key: &str) -> Result<Home> {
     commission(admin, recipient, [9; 32], key).await?;
-    admin.bind_installation(recipient, key, &[]).await?;
+    admin
+        .bind_installation(recipient, Installation::at(key, &[]))
+        .await?;
     let id = sqlx::query_scalar("SELECT id FROM gwad.gateways WHERE recipient=$1")
         .bind(recipient.as_slice())
         .fetch_one(&mut admin.db)
@@ -186,12 +189,12 @@ async fn management_contract() -> Result<()> {
 
     // The log appends under the gateway's numbers and a watched code raises an alarm.
     let (log, mut worker) = order(url, &format!("{key}-log"), &a, Kind::SystemLog, 103).await?;
-    assert_eq!(worker.log_start(Kind::SystemLog).await?, 0);
+    assert_eq!(worker.log_start(Kind::SystemLog).await?.next, 0);
     worker
         .finish(log_read(&[(1, "TST.1.0", "boot"), (2, "TST.3.0", "Anna")]))
         .await?;
-    assert_eq!(worker.log_start(Kind::SystemLog).await?, 3);
-    assert_eq!(worker.log_start(Kind::CalibrationLog).await?, 0);
+    assert_eq!(worker.log_start(Kind::SystemLog).await?.next, 3);
+    assert_eq!(worker.log_start(Kind::CalibrationLog).await?.next, 0);
     drop(worker);
     record_log(
         &mut admin,

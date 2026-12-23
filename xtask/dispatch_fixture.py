@@ -32,11 +32,14 @@ def api(origin, credential, path, body=None, status=200, headers=None):
 
 
 def submit(origin, credential, recipient, reference, revision, window_start=0, status=201,
-           kind="historic"):
+           kind="historic", limit=None):
     """Submit an order over REST with its client reference in the body and in Idempotency-Key."""
+    kind = "limit" if limit else kind
     body = {"client_reference": reference, "recipient": recipient, "revision": revision, "kind": kind}
     if kind in ("historic", "on_demand"):
         body["window_start"] = window_start
+    if limit:
+        body["limit"] = limit
     return api(origin, credential, "v1/orders", body, status,
                {"Idempotency-Key": dumps(reference)})
 

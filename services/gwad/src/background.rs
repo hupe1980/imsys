@@ -17,7 +17,11 @@ use tokio::{
 };
 
 type Listeners = Arc<BTreeMap<SocketAddr, CallbackListener>>;
-const SLOTS: usize = 4;
+/// Exchanges at a time.
+const SLOTS: usize = 5;
+/// Of these, the ones reads and deliveries may take; the last is for a limit,
+/// which has minutes while a read has all day.
+const ROUTINE_SLOTS: usize = SLOTS - 1;
 
 pub(super) struct Supervisor {
     stop: oneshot::Sender<()>,
@@ -69,21 +73,25 @@ async fn execute(mut worker: Worker, listeners: Listeners) -> Result<()> {
         return Ok(());
     };
     let (route, gateway) = target.ok_or("receipt reserved without a commissioned target")?;
-    let from = worker.log_start(job.kind).await?;
+    let mut position = worker.log_start(job.kind).await?;
     let exchange = gateway.exchange(
         &listeners[&route.callback],
         route.wakeup,
         timestamp,
-        async |tls| management::exchange(tls, &job, from).await,
+        async |tls| management::exchange(tls, &job, &mut position).await,
     );
     match worker.guard_exchange(exchange).await? {
         Ok(outcome) => worker.finish(outcome).await,
         Err(error) => {
+            worker.keep_position(&position).await?;
             let invalid = !job.kind.delivers() && error.kind() == io::ErrorKind::InvalidData;
             worker.failed_attempt(invalid).await
         }
     }
 }
+
+/// Between two looks at an empty queue.
+const IDLE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct Scheduler {
@@ -101,43 +109,30 @@ impl Scheduler {
         Ok(self.connection.as_mut().expect("connected"))
     }
 
-    /// Resume the ordered sweep past busy recipients, even when an entire page is locked.
+    /// End limits whose time is over, start every due limit, then resume the
+    /// ordered sweep past busy recipients, even when an entire page is locked.
     async fn poll(&mut self, listeners: &Listeners) -> Result<Duration> {
+        // An end that cannot be reported must not hold up the dispatches.
+        if let Err(e) = self.connection().await?.end_due_limits().await {
+            eprintln!("gwad: limits did not end: {e}");
+        }
+        let limits = self.due(None, listeners, true).await?;
+        for candidate in limits {
+            self.start(candidate, listeners).await?;
+            if self.calls.len() == SLOTS {
+                return Ok(Duration::ZERO);
+            }
+        }
+        if self.calls.len() >= ROUTINE_SLOTS {
+            return Ok(IDLE);
+        }
         let cursor = self.cursor.take();
-        let active: Vec<_> = self.active.values().copied().collect();
-        let page = self
-            .connection()
-            .await?
-            .due_receipts(
-                cursor.as_ref().map(|(t, id, n)| (t.as_str(), *id, *n)),
-                &active,
-                listeners.is_empty(),
-            )
-            .await?;
+        let page = self.due(cursor.as_ref(), listeners, false).await?;
         let more = page.len() == 32;
         for candidate in page {
-            let Candidate {
-                job,
-                gateway,
-                number,
-                ref due,
-                ..
-            } = candidate;
-            self.cursor = Some((due.clone(), job, number));
-            if self.active.values().any(|id| id == &gateway)
-                || !self.connection().await?.lock_candidate(&candidate).await?
-            {
-                continue;
-            }
-            // The session holding this lock moves into the task and is never pooled or reconnected.
-            let worker = self
-                .connection
-                .take()
-                .expect("locked session")
-                .receipt_worker(&candidate);
-            let task = self.calls.spawn(execute(worker, listeners.clone()));
-            self.active.insert(task.id(), gateway);
-            if self.calls.len() == SLOTS {
+            self.cursor = Some((candidate.due.clone(), candidate.job, candidate.number));
+            self.start(candidate, listeners).await?;
+            if self.calls.len() >= ROUTINE_SLOTS {
                 return Ok(Duration::ZERO);
             }
         }
@@ -145,7 +140,43 @@ impl Scheduler {
             return Ok(Duration::ZERO);
         }
         self.cursor = None;
-        Ok(Duration::from_millis(500))
+        Ok(IDLE)
+    }
+
+    async fn due(
+        &mut self,
+        cursor: Option<&(String, i64, i32)>,
+        listeners: &Listeners,
+        limits_only: bool,
+    ) -> Result<Vec<Candidate>> {
+        let active: Vec<_> = self.active.values().copied().collect();
+        self.connection()
+            .await?
+            .due_receipts(
+                cursor.map(|(t, id, n)| (t.as_str(), *id, *n)),
+                &active,
+                listeners.is_empty(),
+                limits_only,
+            )
+            .await
+    }
+
+    /// Run a candidate unless its gateway is busy.
+    async fn start(&mut self, candidate: Candidate, listeners: &Listeners) -> Result<()> {
+        if self.active.values().any(|id| *id == candidate.gateway)
+            || !self.connection().await?.lock_candidate(&candidate).await?
+        {
+            return Ok(());
+        }
+        // The session holding this lock moves into the task and is never pooled or reconnected.
+        let worker = self
+            .connection
+            .take()
+            .expect("locked session")
+            .receipt_worker(&candidate);
+        let task = self.calls.spawn(execute(worker, listeners.clone()));
+        self.active.insert(task.id(), candidate.gateway);
+        Ok(())
     }
 }
 

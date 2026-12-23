@@ -1,0 +1,30 @@
+{
+  "authid": "gwad",
+  "authtype": "system",
+  "data": {
+    "basis": "scheduled",
+    "client_reference": "steuerung-2026-11-30-51",
+    "control_path": "box",
+    "direction": "consumption",
+    "duration_seconds": 900,
+    "ended_at": "2026-11-30T06:15:01Z",
+    "gateway": "0e5453540000000001",
+    "max_power_watts": 4200,
+    "metering_point": "DE0001234567890123456789012345678",
+    "order": 51,
+    "reason": "expired",
+    "test": false
+  },
+  "datacategory": "standard",
+  "dataclassification": "confidential",
+  "datacontenttype": "application/json",
+  "dataregulation": "GDPR",
+  "dataschema": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.limit.ended.json",
+  "id": "0193a1b2-000a-7e4f-8a9b-0c1d2e3f4a5b",
+  "partitionkey": "DE0001234567890123456789012345678",
+  "source": "https://gwa.example/tenants/lab/imsys",
+  "specversion": "1.0",
+  "subject": "steuerung-2026-11-30-51",
+  "time": "2026-11-30T06:15:01Z",
+  "type": "de.imsys.gateway.limit.ended"
+}

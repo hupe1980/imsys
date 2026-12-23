@@ -6,8 +6,16 @@
 //! answered `200`). Either way the values travel from the gateway to the EMT
 //! named in the profile, never back to the administrator (TR-03109-1 v2.0 §2.2.3).
 //! A refusal is a `cor:error` naming a vendor, an event and a sub-event.
+//!
+//! The WAN-API 2.0.0 has no operation for a § 14a power limit, so
+//! [`Trigger::Limit`] travels as a lab profile between imsys and its simulator
+//! ([`LAB_LIMIT_PATH`]). It claims no interoperability with a real gateway.
 
-use crate::{ProfileWindow, invalid};
+use crate::{
+    ProfileWindow,
+    control::{Direction, Limit},
+    invalid,
+};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::{fmt, io};
 
@@ -20,12 +28,16 @@ const TAFB: &str = "urn:k461-dke-de:tafbase-1";
 const ODR: &str = "urn:k461-dke-de:on_demand_delivery-1";
 const COX: &str = "urn:k461-dke-de:extension-1";
 const COR: &str = "urn:k461-dke-de:cor-3";
+const LAB_LIMIT: &str = "urn:smgw:simulator:limit:1";
 const ON_DEMAND_OBJECT: &str = "01005e31803b";
 
 /// The lab gateway's one processing profile: TAF 7 on logical device `taf7-1`.
 pub const LAB_DEVICE: &str = "taf7-1";
 /// The lab profile's EMT communication profile, `01005e318011.emt-1.sm`.
 pub const LAB_EMT: &str = "emt-1";
+
+/// Where the lab profile puts a power limit.
+pub const LAB_LIMIT_PATH: &str = "/smgw/lab/power-limit";
 
 /// The lab gateway's processing profile.
 pub fn lab_profile() -> Profile {
@@ -116,7 +128,7 @@ pub struct Date {
     pub day: u8,
 }
 
-/// An order that makes the gateway deliver.
+/// An order that makes the gateway deliver to its EMT, or limit a device behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trigger {
     /// Export a past range: `start` inclusive, `end` exclusive, UTC seconds.
@@ -132,6 +144,8 @@ pub enum Trigger {
         emt: String,
         date: Date,
     },
+    /// Limit the power of the site's controllable devices, from now on.
+    Limit(Limit),
 }
 
 impl Trigger {
@@ -156,19 +170,11 @@ impl Trigger {
         })
     }
 
-    /// The logical device the order addresses.
-    pub fn device(&self) -> &str {
-        match self {
-            Trigger::Historic { profile, .. } => &profile.device,
-            Trigger::OnDemand { device, .. } => device,
-        }
-    }
-
     /// HTTP method of the operation.
     pub fn method(&self) -> &'static str {
         match self {
             Trigger::Historic { .. } => "POST",
-            Trigger::OnDemand { .. } => "PUT",
+            Trigger::OnDemand { .. } | Trigger::Limit(_) => "PUT",
         }
     }
 
@@ -183,6 +189,7 @@ impl Trigger {
             Trigger::OnDemand { device, .. } => {
                 format!("/smgw/cosem/ldevs/{device}.sm/objects/{ON_DEMAND_OBJECT}")
             }
+            Trigger::Limit(_) => LAB_LIMIT_PATH.to_owned(),
         }
     }
 
@@ -190,7 +197,7 @@ impl Trigger {
     pub fn accepted_status(&self) -> u16 {
         match self {
             Trigger::Historic { .. } => 202,
-            Trigger::OnDemand { .. } => 200,
+            Trigger::OnDemand { .. } | Trigger::Limit(_) => 200,
         }
     }
 
@@ -234,12 +241,27 @@ impl Trigger {
                 m = date.month,
                 d = date.day
             ),
+            Trigger::Limit(limit) => {
+                let cap = limit.cap.map_or_else(String::new, |cap| {
+                    format!(
+                        "<lab:max_power_watts>{}</lab:max_power_watts><lab:duration_seconds>{}</lab:duration_seconds>",
+                        cap.watts, cap.seconds
+                    )
+                });
+                format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?><lab:power_limit xmlns:lab="{LAB_LIMIT}"><lab:direction>{}</lab:direction>{cap}</lab:power_limit>"#,
+                    limit.direction
+                )
+            }
         }
     }
 
     /// Parse an incoming order on the gateway side. The target names the
     /// profile; the body must name the same object.
     pub fn parse(method: &str, path: &str, body: &[u8]) -> io::Result<Self> {
+        if (method, path) == ("PUT", LAB_LIMIT_PATH) {
+            return parse_limit(body).map(Trigger::Limit);
+        }
         let rest = path
             .strip_prefix("/smgw/cosem/ldevs/")
             .ok_or_else(|| invalid("not a WAN-API logical device"))?;
@@ -290,6 +312,29 @@ impl Trigger {
             _ => Err(invalid("not a delivery operation")),
         }
     }
+}
+
+fn parse_limit(body: &[u8]) -> io::Result<Limit> {
+    let doc = document(body)?;
+    let root = doc.root_element();
+    if !root.has_tag_name((LAB_LIMIT, "power_limit")) {
+        return Err(invalid("expected a power limit"));
+    }
+    let number = |name| -> io::Result<Option<u32>> {
+        if !root.children().any(|n| n.has_tag_name((LAB_LIMIT, name))) {
+            return Ok(None);
+        }
+        child_text(root, LAB_LIMIT, name)?
+            .parse()
+            .map(Some)
+            .map_err(|_| invalid("expected a whole number"))
+    };
+    let direction: Direction = child_text(root, LAB_LIMIT, "direction")?.parse()?;
+    Limit::new(
+        direction,
+        number("max_power_watts")?,
+        number("duration_seconds")?,
+    )
 }
 
 /// A gateway's refusal (`cor:error`): vendor, event and sub-event.
@@ -587,6 +632,8 @@ mod tests {
         for order in [
             Trigger::historic(profile.clone(), ProfileWindow::new(1_767_225_600).unwrap()),
             Trigger::on_demand("taf7-1", "emt-1", 1_767_225_600 + 86_399).unwrap(),
+            Trigger::Limit(Limit::new(Direction::Consumption, Some(4200), Some(900)).unwrap()),
+            Trigger::Limit(Limit::new(Direction::Production, None, None).unwrap()),
         ] {
             let parsed = Trigger::parse(order.method(), &order.path(), order.body().as_bytes());
             assert_eq!(parsed.unwrap(), order);
@@ -661,6 +708,17 @@ mod tests {
                 Trigger::parse(method, path, body.as_bytes()).is_err(),
                 "{method} {path}"
             );
+        }
+        let limit = Trigger::Limit(Limit::new(Direction::Consumption, Some(1), Some(60)).unwrap());
+        for body in [
+            limit.body().replace(">60<", ">61<"),
+            limit.body().replace("consumption", "both"),
+            limit
+                .body()
+                .replace("<lab:duration_seconds>60</lab:duration_seconds>", ""),
+            limit.body().replace("limit:1", "limit:2"),
+        ] {
+            assert!(Trigger::parse("PUT", LAB_LIMIT_PATH, body.as_bytes()).is_err());
         }
         assert!(Trigger::parse("POST", path, &vec![b' '; MAX_BYTES + 1]).is_err());
         assert!(Profile::new(Taf::Taf7, "").is_err());

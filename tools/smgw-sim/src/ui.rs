@@ -1,4 +1,4 @@
-use crate::state::{Event, State as Gateway};
+use crate::state::{Device, Event, State as Gateway};
 use axum::{
     Json, Router,
     extract::State,
@@ -80,13 +80,31 @@ pub fn routes(state: Shared) -> Router {
         .route("/gateway", get(snapshot))
         .route("/gateway/reception", post(reception))
         .route("/gateway/clock", post(clock))
+        .route("/gateway/device", post(device))
         .with_state(state)
 }
 async fn snapshot(State(state): State<Shared>) -> Json<Value> {
     let m = state.lock().unwrap();
     Json(
-        json!({"config":m.config,"paused":m.paused,"phase":m.phase,"events":m.events,"records":m.records,"window":m.window,"clock_valid":m.gateway.clock_valid()}),
+        json!({"config":m.config,"paused":m.paused,"phase":m.phase,"events":m.events,"records":m.records,"window":m.window,"clock_valid":m.gateway.clock_valid(),"device":m.gateway.device_answer,"limit":m.gateway.active_limit()}),
     )
+}
+
+#[derive(Deserialize)]
+struct DeviceAnswer {
+    device: Device,
+}
+async fn device(State(state): State<Shared>, Json(input): Json<DeviceAnswer>) -> Json<Value> {
+    let mut m = state.lock().unwrap();
+    if m.gateway.device_answer != input.device {
+        m.gateway.device_answer = input.device;
+        m.event(match input.device {
+            Device::Confirms => "Device confirms limits",
+            Device::Refuses => "Device refuses limits",
+            Device::Silent => "Device stopped answering",
+        });
+    }
+    Json(json!({"device":m.gateway.device_answer}))
 }
 
 #[derive(Deserialize)]

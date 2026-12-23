@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS gwad.gateway_revisions (
     peer_pin bytea NOT NULL CHECK (octet_length(peer_pin) = 32),
     -- TR-03109-1 edition. The WAN-API, and with it every order, starts with 2.0.
     tr_edition text NOT NULL CHECK (tr_edition IN ('1.1','2.0')),
+    -- The gateway's TR-03109-1 certificate, as the BSI lists it.
+    tr_certificate text COLLATE "C" CHECK (tr_certificate ~ '^BSI-K-TR-[0-9]{4}-[0-9]{4}$'),
     -- End of the pinned certificate; TLS refuses the gateway from then on.
     certificate_expires timestamptz NOT NULL,
     request_id text NOT NULL REFERENCES gwad.inventory_receipts,
@@ -89,21 +91,26 @@ CREATE TABLE IF NOT EXISTS gwad.jobs (
     revision bigint NOT NULL,
     FOREIGN KEY (gateway_id, revision, peer_pin) REFERENCES gwad.gateway_revisions(gateway_id, revision, peer_pin),
     -- What the gateway delivers to its EMT (a past window or the current reading),
-    -- or what the administrator reads from it. The consumer log is never an order.
-    kind text NOT NULL CHECK (kind IN ('historic','on_demand','state','system_log','calibration_log')),
+    -- what the administrator reads from it, or the power limit it passes on. The consumer log is never an order.
+    kind text NOT NULL CHECK (kind IN ('historic','on_demand','state','system_log','calibration_log','limit')),
     first_utc bigint CHECK (first_utc % 900 = 0 AND first_utc BETWEEN -62167219200 AND 253402298100),
     -- Snapshots taken at submission; a successor inherits both, erasure nulls the metering point.
     client_reference text COLLATE "C",
     metering_point text COLLATE "C",
     erased_at timestamptz,
-    -- A delivery ends accepted, a read completed.
+    created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    -- When it stopped being pending.
+    settled_at timestamptz,
+    -- A delivery ends accepted; a read, or a limit the device confirmed, completed.
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','accepted','completed','failed','superseded')),
     CHECK ((kind IN ('historic','on_demand')) = (first_utc IS NOT NULL)),
     CHECK (state <> 'accepted' OR kind IN ('historic','on_demand')),
     CHECK (state <> 'completed' OR kind NOT IN ('historic','on_demand')),
     -- The gateway's cor:error as VENDOR.EVENT.SUB; TST.1.0 means the meter could not be read.
+    -- A limit fails with its last log event, or without one when its dispatch stopped.
     refusal text CHECK (refusal ~ '^[A-Za-z0-9]{1,8}\.[0-9]{1,10}\.[0-9]{1,10}$'),
-    CHECK ((state = 'failed') = (refusal IS NOT NULL)),
+    CHECK (refusal IS NULL OR state = 'failed'),
+    CHECK (state <> 'failed' OR refusal IS NOT NULL OR kind = 'limit'),
     successor_id bigint REFERENCES gwad.jobs CHECK (successor_id > id),
     rollover_reason text CHECK (octet_length(rollover_reason) BETWEEN 1 AND 256
         AND btrim(rollover_reason) <> '' AND rollover_reason !~ '[[:cntrl:]]'),
@@ -119,6 +126,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS jobs_submission_key ON gwad.jobs(created_by,re
 CREATE UNIQUE INDEX IF NOT EXISTS jobs_successor_idx
     ON gwad.jobs (successor_id) WHERE successor_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS jobs_by_reference ON gwad.jobs (client_reference) WHERE client_reference IS NOT NULL;
+CREATE INDEX IF NOT EXISTS jobs_failed ON gwad.jobs (settled_at) WHERE state = 'failed';
 CREATE INDEX IF NOT EXISTS jobs_queue_state ON gwad.jobs (state, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_queue_gateway ON gwad.jobs (gateway_id, id DESC);
 CREATE INDEX IF NOT EXISTS jobs_queue_pin ON gwad.jobs (gateway_id, peer_pin, state, id DESC);
@@ -178,7 +187,7 @@ CREATE TABLE IF NOT EXISTS gwad.dispatch_receipts (
     last_wakeup bigint,
     reason text CHECK (reason IN ('expired','attempts_exhausted','authority_changed','target_changed',
                                   'external_completion','superseded','delivery_unknown','transport_unavailable',
-                                  'invalid_answer')),
+                                  'invalid_answer','overtaken')),
     PRIMARY KEY (job_id,number),
     CHECK (expires_at <= accepted_at + interval '10 minutes'),
     CHECK (state NOT IN ('stopped','closed') OR reason IS NOT NULL),
@@ -210,10 +219,51 @@ CREATE TABLE IF NOT EXISTS gwad.installations (
     metering_point text COLLATE "C" NOT NULL UNIQUE
         CHECK (octet_length(metering_point) BETWEEN 1 AND 160 AND btrim(metering_point) <> '' AND metering_point !~ '[[:cntrl:]]'),
     units text[] COLLATE "C" NOT NULL DEFAULT '{}' CHECK (cardinality(units) <= 16 AND array_position(units, NULL) IS NULL),
+    -- How a limit reaches the devices: through a control box, or by the gateway
+    -- itself, which cannot switch relay contacts. Unset, the site takes no limit.
+    control_path text CHECK (control_path IN ('box','direct')),
+    relay_contacts boolean NOT NULL DEFAULT false,
+    CHECK (control_path IS DISTINCT FROM 'direct' OR NOT relay_contacts),
+    -- The plant feeds nothing in since this day, so its production is not limited.
+    zero_feed_in_since date,
     bound_by text NOT NULL REFERENCES gwad.principals,
     bound_at timestamptz NOT NULL DEFAULT statement_timestamp()
 );
 CREATE INDEX IF NOT EXISTS installations_by_unit ON gwad.installations USING gin (units);
+
+-- The power limit an order carries, and the evidence from the gateway's log.
+-- Times are the gateway's, in UTC seconds. Erasing the household deletes the row.
+CREATE TABLE IF NOT EXISTS gwad.limits (
+    job_id bigint PRIMARY KEY REFERENCES gwad.jobs,
+    gateway_id bigint NOT NULL REFERENCES gwad.gateways,
+    direction text NOT NULL CHECK (direction IN ('consumption','production')),
+    -- Both NULL when the order lifts the limit.
+    max_watts bigint CHECK (max_watts BETWEEN 0 AND 100000000),
+    duration_seconds bigint CHECK (duration_seconds BETWEEN 60 AND 86400 AND duration_seconds % 60 = 0),
+    CHECK ((max_watts IS NULL) = (duration_seconds IS NULL)),
+    test boolean NOT NULL,
+    -- Snapshot of the site's control path at submission.
+    control_path text NOT NULL CHECK (control_path IN ('box','direct')),
+    -- The first log record that can be this order's evidence, once it may have been sent.
+    evidence_from bigint,
+    sent_sequence bigint,
+    sent_at bigint,
+    CHECK ((sent_sequence IS NULL) = (sent_at IS NULL)),
+    -- The device's answer; confirmed or refused, as the job's state says.
+    answered_sequence bigint CHECK (answered_sequence > sent_sequence),
+    answered_at bigint,
+    CHECK ((answered_sequence IS NULL) = (answered_at IS NULL)),
+    -- Set on confirmation of a limit with a duration.
+    ends_at bigint,
+    CHECK (ends_at IS NULL OR (answered_at IS NOT NULL AND duration_seconds IS NOT NULL)),
+    ended_at bigint CHECK (ended_at <= ends_at),
+    end_reason text CHECK (end_reason IN ('expired','replaced','lifted')),
+    CHECK ((ended_at IS NULL) = (end_reason IS NULL))
+);
+-- One limit holds per gateway and direction.
+CREATE UNIQUE INDEX IF NOT EXISTS limits_running ON gwad.limits (gateway_id, direction)
+    WHERE ends_at IS NOT NULL AND ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS limits_due ON gwad.limits (ends_at) WHERE ends_at IS NOT NULL AND ended_at IS NULL;
 
 -- What a gateway last reported about itself: one state order, all or nothing.
 CREATE TABLE IF NOT EXISTS gwad.gateway_state (
@@ -265,7 +315,9 @@ CREATE TABLE IF NOT EXISTS gwad.outbox (
     -- deduplicate on source and id, so a reused id would hide a new fact (CE-1).
     id uuid NOT NULL UNIQUE DEFAULT uuidv7(),
     type text COLLATE "C" NOT NULL CHECK (type IN ('de.imsys.gateway.delivery.accepted','de.imsys.gateway.delivery.failed',
-        'de.imsys.gateway.delivery.superseded','de.imsys.gateway.alarm.raised','de.imsys.gateway.state.changed','de.imsys.metering-point.erased','de.imsys.erasure.confirmed')),
+        'de.imsys.gateway.delivery.superseded','de.imsys.gateway.alarm.raised','de.imsys.gateway.state.changed',
+        'de.imsys.gateway.limit.confirmed','de.imsys.gateway.limit.failed','de.imsys.gateway.limit.ended',
+        'de.imsys.gateway.control-path.tested','de.imsys.metering-point.erased','de.imsys.erasure.confirmed')),
     -- Scopes the event feed. An erasure names no gateway: only an all-fleet grant reads it.
     gateway_id bigint REFERENCES gwad.gateways,
     partitionkey text COLLATE "C" NOT NULL CHECK (octet_length(partitionkey) BETWEEN 1 AND 200),
@@ -281,11 +333,15 @@ CREATE TABLE IF NOT EXISTS gwad.outbox (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS outbox_by_metering_point ON gwad.outbox ((data->>'metering_point'))
-    WHERE type LIKE 'de.imsys.gateway.delivery.%';
+    WHERE data->>'metering_point' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS outbox_by_gateway ON gwad.outbox (gateway_id);
 -- An order has one outcome. A second one fails its transaction.
 CREATE UNIQUE INDEX IF NOT EXISTS outbox_one_outcome ON gwad.outbox ((data->>'order'))
     WHERE type LIKE 'de.imsys.gateway.delivery.%';
+CREATE UNIQUE INDEX IF NOT EXISTS outbox_one_limit_outcome ON gwad.outbox ((data->>'order'))
+    WHERE type IN ('de.imsys.gateway.limit.confirmed','de.imsys.gateway.limit.failed');
+CREATE UNIQUE INDEX IF NOT EXISTS outbox_one_limit_end ON gwad.outbox (type, (data->>'order'))
+    WHERE type IN ('de.imsys.gateway.limit.ended','de.imsys.gateway.control-path.tested');
 CREATE TABLE IF NOT EXISTS gwad.deliveries (
     subscriber text COLLATE "C" NOT NULL CHECK (subscriber ~ '^[a-z0-9-]{1,64}$'),
     seq bigint NOT NULL REFERENCES gwad.outbox ON DELETE CASCADE,

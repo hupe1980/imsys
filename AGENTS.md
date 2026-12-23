@@ -28,7 +28,7 @@ imsys is the metering point operator specialist of the open utility stack, and i
 - **D-023.** imsys publishes `gwa-events` (types, schema URIs and typed data; the envelope behind the `envelope` feature) and `gwa-service` (the HTTP shell). Delivery, the outbox and the daemon stay in `gwad`.
 - **CE-1–CE-12** for every CloudEvent: the catalogue in `services/gwad/src/events.rs` sets `dataschema` and classification. Schemas under `schemas/events/v1/` are closed and versioned in the path.
 - **G2, G7, G8.** Consumers route by `dataschema`; personal data is classified `confidential`/GDPR; inbound events are accepted only with a configured sender's Standard Webhooks signature, and `erasure@1` is acted on.
-- **No AI in the BSI scope.** No model anywhere, and nothing on a control or metering path behind MCP. `gwad --mcp` serves only the operations `x-mcp` levels `read`, to viewers (employees or platform accounts). No platform account dispatches or supersedes.
+- **No AI in the BSI scope.** No model anywhere, and nothing on a control or metering path behind MCP. `gwad --mcp` serves only the operations `x-mcp` levels `read`, to viewers (employees or platform accounts). A platform account's own `limit` order is dispatched at once; no other account order is, and no account supersedes.
 
 ## Build and test
 

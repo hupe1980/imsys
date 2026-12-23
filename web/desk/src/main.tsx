@@ -4,7 +4,11 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { FeedbackProvider } from "./feedback";
 import { SessionProvider } from "./session";
+import { Loading } from "./ui";
+import { speakChosen } from "./words";
 import "./styles.css";
+
+speakChosen();
 
 // The desk shows what gwad answered and says so when it could not: no silent
 // retries, and no refetch behind the dispatcher's back except a live receipt.
@@ -21,7 +25,7 @@ if (root)
     <StrictMode>
       <QueryClientProvider client={client}>
         <FeedbackProvider>
-          <SessionProvider fallback={<p className="p-8 text-muted">Connecting…</p>}>
+          <SessionProvider fallback={<Loading />}>
             <App />
           </SessionProvider>
         </FeedbackProvider>

@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/imsys/contracts/events/v1/de.imsys.gateway.limit.confirmed.json",
+  "title": "de.imsys.gateway.limit.confirmed",
+  "description": "The device behind the gateway confirmed a power limit. It accepted the limit; the event does not say that its power fell. Personal data: confidential, GDPR, standard.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "order",
+    "gateway",
+    "control_path",
+    "direction",
+    "test",
+    "metering_point",
+    "sent_at",
+    "confirmed_at",
+    "evidence"
+  ],
+  "properties": {
+    "order": {
+      "description": "The desk's order ID.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "gateway": {
+      "description": "The gateway's wake-up recipient, 18 lowercase hex digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{18}$"
+    },
+    "control_path": {
+      "description": "How the site is controlled when the order was placed. `box`: through a control box (FNN Steuerbox). `direct`: by the gateway itself. The evidence is the same.",
+      "enum": [
+        "box",
+        "direct"
+      ]
+    },
+    "direction": {
+      "description": "`consumption`: power drawn from the grid (§ 14a EnWG). `production`: power fed into it (§ 9 EEG).",
+      "enum": [
+        "consumption",
+        "production"
+      ]
+    },
+    "max_power_watts": {
+      "description": "The most power ordered, in whole watts. An instruction, never a reading. Absent when the order lifts the limit.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000000
+    },
+    "duration_seconds": {
+      "description": "How long the limit was ordered to hold, from its confirmation on. Absent when the order lifts the limit.",
+      "type": "integer",
+      "minimum": 60,
+      "maximum": 86400,
+      "multipleOf": 60
+    },
+    "test": {
+      "description": "The order is a test of the control path.",
+      "type": "boolean"
+    },
+    "client_reference": {
+      "description": "The submitter's reference for the order, byte for byte; mirrored in the event's subject (REF-2).",
+      "type": "string",
+      "pattern": "^[\\x21-\\x7e]{1,128}$"
+    },
+    "metering_point": {
+      "description": "The metering point bound to the gateway when the order was placed.",
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 160
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "When the gateway sent the limit, by its log."
+    },
+    "confirmed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "When the device confirmed it, by the gateway's log. The limit holds from then on."
+    },
+    "ends_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "When the limit ends unless another order replaces it. Absent when the order lifts the limit."
+    },
+    "evidence": {
+      "description": "The entries of the gateway's own system log that prove it (BSI note on control evidence, 2025-09-16).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sent_sequence",
+        "answered_sequence"
+      ],
+      "properties": {
+        "sent_sequence": {
+          "description": "Entry BSI.12020.0: the gateway sent the limit.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "answered_sequence": {
+          "description": "Entry BSI.12021.0: the device confirmed.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "dependentRequired": {
+    "max_power_watts": [
+      "duration_seconds"
+    ],
+    "duration_seconds": [
+      "max_power_watts"
+    ]
+  }
+}

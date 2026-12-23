@@ -1,5 +1,5 @@
 //! Receipt execution under the same physical recipient lock as one-shot orders and rollover.
-use super::{Result, Store, Worker, access};
+use super::{Result, Store, Worker, access, limit};
 use sqlx::{Connection, PgConnection, Postgres, Row, Transaction};
 use std::{io, time::Duration};
 
@@ -11,11 +11,13 @@ pub(crate) struct Candidate {
 }
 
 impl Store {
+    /// Due receipts after `cursor`; with `limits_only`, those of limit orders.
     pub(crate) async fn due_receipts(
         &mut self,
         cursor: Option<(&str, i64, i32)>,
         active: &[i64],
         housekeeping_only: bool,
+        limits_only: bool,
     ) -> Result<Vec<Candidate>> {
         let (time, job, number) = cursor.unwrap_or(("-infinity", 0, 0));
         let rows = sqlx::query(
@@ -23,7 +25,7 @@ impl Store {
             FROM gwad.dispatch_receipts d JOIN gwad.jobs j ON j.id=d.job_id
             WHERE d.state IN ('queued','running','retry_wait') AND d.next_eligible_at <= statement_timestamp()
             AND (d.next_eligible_at,d.job_id,d.number)>($1::text::timestamptz,$2,$3)
-            AND NOT (j.gateway_id = ANY($4))
+            AND NOT (j.gateway_id = ANY($4)) AND (NOT $6 OR j.kind='limit')
             AND (NOT $5 OR d.expires_at<=statement_timestamp() OR j.state<>'pending' OR NOT EXISTS (
                 SELECT FROM gwad.gateways g JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
                 WHERE g.id=j.gateway_id AND r.active AND r.revision=j.revision AND r.peer_pin=j.peer_pin))
@@ -34,6 +36,7 @@ impl Store {
         .bind(number)
         .bind(active)
         .bind(housekeeping_only)
+        .bind(limits_only)
         .fetch_all(&mut self.db)
         .await?;
         rows.iter()
@@ -122,6 +125,7 @@ impl Worker {
         let mut tx = self.store.db.begin().await?;
         let row = sqlx::query(
             "SELECT d.state,d.employee,d.employee_label,d.issuance_id,d.attempts,j.state AS job_state,
+            j.kind='limit' AND j.created_by=d.employee AS own_limit,
             (d.expires_at <= clock_timestamp()) AS expired, (j.revision=g.current_revision AND r.active AND r.peer_pin=j.peer_pin) AS current_target,
             g.last_second FROM gwad.jobs j JOIN gwad.dispatch_receipts d ON d.job_id=j.id
             JOIN gwad.gateways g ON g.id=j.gateway_id JOIN gwad.gateway_revisions r ON (r.gateway_id,r.revision)=(g.id,g.current_revision)
@@ -139,9 +143,11 @@ impl Worker {
             employee,
             row.try_get("issuance_id")?,
             self.gateway_id,
+            row.try_get("own_limit")?,
         )
         .await?;
         let attempts: i32 = row.try_get("attempts")?;
+        let turn = limit::turn(&mut tx, self.id, number).await?;
         let reason = match row.try_get::<&str, _>("job_state")? {
             "superseded" => Some(("closed", "superseded")),
             "accepted" | "completed" | "failed" => Some(("closed", "external_completion")),
@@ -151,6 +157,7 @@ impl Worker {
             _ if !target_available || !row.try_get::<bool, _>("current_target")? => {
                 Some(("stopped", "target_changed"))
             }
+            _ if turn == limit::Turn::Over => Some(("stopped", "overtaken")),
             _ => None,
         };
         if let Some((state, reason)) = reason {
@@ -164,6 +171,9 @@ impl Worker {
             .bind(reason)
             .execute(&mut *tx)
             .await?;
+            if state == "stopped" {
+                limit::undelivered(&mut tx, self.id).await?;
+            }
         } else if row.try_get::<&str, _>("state")? == "running" {
             // Reacquiring the advisory lock proves the previous owner is gone. Delivery remains unknown.
             sqlx::query(
@@ -176,9 +186,10 @@ impl Worker {
             .bind(number)
             .execute(&mut *tx)
             .await?;
-        } else if row
-            .try_get::<Option<i64>, _>("last_second")?
-            .is_some_and(|last| last >= now)
+        } else if turn == limit::Turn::Wait
+            || row
+                .try_get::<Option<i64>, _>("last_second")?
+                .is_some_and(|last| last >= now)
         {
             // An equal or regressed clock must never manufacture a timestamp or occupy an exchange slot.
             sqlx::query(
@@ -233,23 +244,33 @@ impl Worker {
     pub(crate) async fn failed_attempt(&mut self, invalid_answer: bool) -> Result<()> {
         let number = self.receipt.ok_or("missing dispatch receipt")?;
         let timestamp = self.attempt.ok_or("missing dispatch reservation")?;
-        let update = sqlx::query(
+        let mut tx = self.store.db.begin().await?;
+        // The order before its receipt, as every other writer locks them.
+        sqlx::query("SELECT FROM gwad.jobs WHERE id=$1 FOR UPDATE")
+            .bind(self.id)
+            .execute(&mut *tx)
+            .await?;
+        let state: Option<String> = sqlx::query_scalar(
             "UPDATE gwad.dispatch_receipts SET
             state=CASE WHEN $4 OR attempts>=3 OR expires_at<=statement_timestamp() THEN 'stopped' ELSE 'retry_wait' END,
             reason=CASE WHEN $4 THEN 'invalid_answer' WHEN attempts>=3 THEN 'attempts_exhausted' WHEN expires_at<=statement_timestamp() THEN 'expired' ELSE 'transport_unavailable' END,
             next_eligible_at=CASE WHEN NOT $4 AND attempts<3 AND expires_at>statement_timestamp() THEN
                 LEAST(expires_at,statement_timestamp()+CASE WHEN attempts=1 THEN interval '5s' ELSE interval '30s' END) END
-            WHERE job_id=$1 AND number=$2 AND last_wakeup=$3 AND state='running'",
+            WHERE job_id=$1 AND number=$2 AND last_wakeup=$3 AND state='running' RETURNING state",
         )
         .bind(self.id)
         .bind(number)
         .bind(timestamp)
         .bind(invalid_answer)
-        .execute(&mut self.store.db)
+        .fetch_optional(&mut *tx)
         .await?;
-        if update.rows_affected() != 1 {
+        let Some(state) = state else {
             return Err("dispatch reservation no longer owns the receipt".into());
+        };
+        if state == "stopped" {
+            limit::undelivered(&mut tx, self.id).await?;
         }
+        tx.commit().await?;
         self.attempt = None;
         Ok(())
     }

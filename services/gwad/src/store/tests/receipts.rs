@@ -162,7 +162,7 @@ pub(super) async fn check(
         .fetch_one(&mut revoker.db)
         .await?;
     let mut tx = admin.db.begin().await?;
-    assert!(access::authorize_issuance(&mut tx, &author, issuance, job.gateway_id).await?);
+    assert!(access::authorize_issuance(&mut tx, &author, issuance, job.gateway_id, false).await?);
     let employee_id = author.clone();
     let revoked = tokio::spawn(async move { revoker.revoke(&employee_id).await });
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -184,7 +184,9 @@ pub(super) async fn check(
     for _ in 0..2 {
         employee(&mut admin, &author, recipient, true).await?;
         let mut tx = admin.db.begin().await?;
-        assert!(!access::authorize_issuance(&mut tx, &author, issuance, job.gateway_id).await?);
+        assert!(
+            !access::authorize_issuance(&mut tx, &author, issuance, job.gateway_id, false).await?
+        );
         tx.commit().await?;
     }
     let reviewer = employee(&mut admin, &format!("{key}-review"), recipient, true).await?;
@@ -329,7 +331,7 @@ pub(super) async fn grant_waits_for_claim(
 
     let mut worker = Store::connect(url).await?;
     let mut claim = worker.db.begin().await?;
-    assert!(access::authorize_issuance(&mut claim, &employee, issuance, gateway).await?);
+    assert!(access::authorize_issuance(&mut claim, &employee, issuance, gateway, false).await?);
     let regrant = tokio::spawn({
         let (url, employee) = (url.to_owned(), employee.clone());
         async move {

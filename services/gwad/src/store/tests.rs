@@ -1,4 +1,5 @@
 mod accounts;
+mod limits;
 mod management;
 mod receipts;
 mod workforce;
@@ -61,6 +62,7 @@ pub(crate) async fn commission_as(
             callback: "127.0.0.1:7100".parse()?,
             wakeup: "127.0.0.1:7101".parse()?,
             tr_edition,
+            tr_certificate: None,
             pin: pin.iter().map(|b| format!("{b:02x}")).collect(),
             certificate_expires: "2028-12-11T00:00:00Z".into(),
         }),
@@ -262,7 +264,7 @@ async fn postgres_contract() -> Result<()> {
         .await?;
     assert_eq!(
         independent.get().await?.state,
-        State::Failed(Refusal::meter_unavailable())
+        State::Failed(Some(Refusal::meter_unavailable()))
     );
 
     // Terminate the backend while the worker is still alive. Its session
