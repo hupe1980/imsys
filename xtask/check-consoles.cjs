@@ -544,6 +544,7 @@ async function verify(browser) {
     assert.equal(placed.status(), 201);
   }
   await gwa.getByRole("navigation", { name: "Areas" }).getByRole("link", { name: /^To dispatch/ }).click();
+  await gwa.waitForURL(/#orders\?.*dispatch_state=none/);
   const boxes = gwa.getByRole("checkbox", { name: /^Select order/ });
   await boxes.nth(1).waitFor();
   await boxes.nth(0).check();
@@ -555,8 +556,9 @@ async function verify(browser) {
   await gwa.keyboard.press("Control+k");
   await gwa.keyboard.type("bulk-1");
   await gwa.getByRole("menuitem", { name: "Search orders for “bulk-1”" }).click();
-  await gwa.locator('#main[aria-busy="false"] tbody tr').first().waitFor();
-  assert.equal(await gwa.locator("tbody tr").count(), 1);
+  await gwa.waitForURL(/#orders\?search=bulk-1$/);
+  // The list before this one had more rows.
+  await gwa.waitForFunction(() => document.querySelectorAll("tbody tr").length === 1);
   // Every view, in every scheme and both languages: no axe violation of any impact.
   const views = [
     "#orders",
